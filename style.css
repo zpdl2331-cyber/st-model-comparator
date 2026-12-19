@@ -260,16 +260,24 @@
 .mcmp_analysis_out table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
-  min-width: 420px;
+  table-layout: fixed;
+  font-size: 12px;
 }
 
 .mcmp_analysis_out th,
 .mcmp_analysis_out td {
-  padding: 8px 9px;
+  padding: 6px 5px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   text-align: left;
   vertical-align: top;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.mcmp_analysis_out th:first-child,
+.mcmp_analysis_out td:first-child {
+  width: 20%;
+  font-weight: 700;
 }
 
 .mcmp_analysis_out th {

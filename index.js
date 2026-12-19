@@ -375,20 +375,26 @@ async function openComparatorModal() {
       <div id="mcmp_action_bar" class="mcmp_action_bar">
         <button id="mcmp_reveal_btn" type="button" class="menu_button">👀 모델 이름 공개</button>
         <button id="mcmp_toggle_ko_btn" type="button" class="menu_button" style="display:none;">🔤 원문/번역 전환</button>
-        <button id="mcmp_analyze_btn" type="button" class="menu_button mcmp_primary_btn">🔬 원문 비교</button>
-        <button id="mcmp_tr_analyze_btn" type="button" class="menu_button mcmp_primary_btn">💎 번역 비교</button>
+        <button id="mcmp_analyze_btn" type="button" class="menu_button mcmp_primary_btn">🔬 원문만 비교</button>
+        <button id="mcmp_tr_only_btn" type="button" class="menu_button mcmp_primary_btn">💎 번역만 비교</button>
+        <button id="mcmp_dual_btn" type="button" class="menu_button mcmp_primary_btn">⚖️ 원문+번역 둘 다</button>
       </div>
 
       <div id="mcmp_results_grid" class="mcmp_grid"></div>
 
       <details open id="mcmp_orig_box" class="mcmp_box" style="display:none;">
-        <summary class="mcmp_label" style="cursor:pointer;">🔬 원문 뜯어보기 리포트</summary>
+        <summary class="mcmp_label" style="cursor:pointer;">🔬 원문 비교 리포트</summary>
         <div id="mcmp_orig_out" class="mcmp_analysis_out" style="margin-top:8px;"></div>
       </details>
 
       <details open id="mcmp_tr_box" class="mcmp_box" style="display:none;">
-        <summary class="mcmp_label" style="cursor:pointer;">💎 번역 뜯어보기 리포트</summary>
+        <summary class="mcmp_label" style="cursor:pointer;">💎 번역만 비교 리포트</summary>
         <div id="mcmp_tr_out" class="mcmp_analysis_out" style="margin-top:8px;"></div>
+      </details>
+
+      <details open id="mcmp_dual_box" class="mcmp_box" style="display:none;">
+        <summary class="mcmp_label" style="cursor:pointer;">⚖️ 원문+번역 2중 리포트</summary>
+        <div id="mcmp_dual_out" class="mcmp_analysis_out" style="margin-top:8px;"></div>
       </details>
     `;
 
@@ -438,12 +444,15 @@ async function openComparatorModal() {
     const revealBtn = wrapper.querySelector("#mcmp_reveal_btn");
     const toggleKoBtn = wrapper.querySelector("#mcmp_toggle_ko_btn");
     const analyzeBtn = wrapper.querySelector("#mcmp_analyze_btn");
-    const trAnalyzeBtn = wrapper.querySelector("#mcmp_tr_analyze_btn");
+    const trOnlyBtn = wrapper.querySelector("#mcmp_tr_only_btn");
+    const dualBtn = wrapper.querySelector("#mcmp_dual_btn");
     const grid = wrapper.querySelector("#mcmp_results_grid");
     const origBox = wrapper.querySelector("#mcmp_orig_box");
     const origOut = wrapper.querySelector("#mcmp_orig_out");
     const trBox = wrapper.querySelector("#mcmp_tr_box");
     const trOut = wrapper.querySelector("#mcmp_tr_out");
+    const dualBox = wrapper.querySelector("#mcmp_dual_box");
+    const dualOut = wrapper.querySelector("#mcmp_dual_out");
 
     let currentCandidates = [];
     let isRevealed = false;
@@ -482,16 +491,20 @@ async function openComparatorModal() {
       syncCardBodies();
     });
 
-    const runAnalysisReport = async (withTranslation) => {
+    // mode: "orig" | "tr" | "dual"
+    const runAnalysisReport = async (mode) => {
       const valid = currentCandidates.filter((c) => c.text && !c.error);
       if (valid.length < 2) {
         toastr.info("비교 분석할 정상 응답이 최소 2개 필요해요.");
         return;
       }
 
-      const targetBtn = withTranslation ? trAnalyzeBtn : analyzeBtn;
-      const targetBox = withTranslation ? trBox : origBox;
-      const targetOut = withTranslation ? trOut : origOut;
+      const modeMap = {
+        orig: { btn: analyzeBtn, box: origBox, out: origOut, needTr: false },
+        tr: { btn: trOnlyBtn, box: trBox, out: trOut, needTr: true },
+        dual: { btn: dualBtn, box: dualBox, out: dualOut, needTr: true },
+      };
+      const { btn: targetBtn, box: targetBox, out: targetOut, needTr } = modeMap[mode];
 
       targetBtn.disabled = true;
       targetBox.style.display = "block";
@@ -500,7 +513,7 @@ async function openComparatorModal() {
       const labelForPrompt = (c) => (isRevealed ? `${c.label} (${c.profileName})` : c.label);
 
       try {
-        if (withTranslation) {
+        if (needTr) {
           targetOut.innerHTML = "💎 현재 번역 환경으로 각 후보를 한국어로 번역하고 있어요...";
           await Promise.all(
             valid.map(async (c) => {
@@ -514,17 +527,22 @@ async function openComparatorModal() {
           syncCardBodies();
         }
 
-        targetOut.innerHTML = withTranslation
-          ? "🔬 원문 문체 + 번역본 한글 맛까지 2중 비교 리포트를 작성하고 있어요..."
-          : "🔬 원문 대사·문체·표현을 뜯어서 비교 리포트를 작성하고 있어요...";
+        targetOut.innerHTML =
+          mode === "dual"
+            ? "⚖️ 원문 문체 + 번역본 한글 맛까지 2중 비교 리포트를 작성하고 있어요..."
+            : mode === "tr"
+            ? "💎 번역된 한글 문장·대사 맛을 비교 리포트로 작성하고 있어요..."
+            : "🔬 원문 대사·문체·표현을 뜯어서 비교 리포트를 작성하고 있어요...";
 
-        const sys = withTranslation
-          ? `당신은 AI 롤플레이 문체 전문 비평가입니다. 여러 모델의 [영어 원문]과 실제 유저의 번역 설정으로 나온 [한국어 번역본]을 모두 비교해, 깔끔한 마크다운 표와 짧은 인용 카드 형태로 2중 비교 리포트를 작성하세요.
+        const headerCols = `| 항목 | ${valid.map((c) => labelForPrompt(c)).join(" | ")} |\n|---|${valid.map(() => "---").join("|")}|`;
+
+        let sys = "";
+        if (mode === "dual") {
+          sys = `당신은 AI 롤플레이 문체 전문 비평가입니다. 여러 모델의 [영어 원문]과 실제 유저의 번역 설정으로 나온 [한국어 번역본]을 모두 비교해, 깔끔한 마크다운 표와 짧은 인용 카드 형태로 2중 비교 리포트를 작성하세요.
 
 반드시 아래 순서대로 보기 좋게 작성하세요:
 ## 📊 한눈에 비교표
-| 항목 | ${valid.map((c) => labelForPrompt(c)).join(" | ")} |
-|---|${valid.map(() => "---").join("|")}|
+${headerCols}
 (행: 문체·깔 / 대사 찰짐 / 묘사 밀도 / 감정선 / 번역 후 읽기 맛)
 
 ## 💬 1) 원문 표현 뜯어보기
@@ -534,13 +552,26 @@ async function openComparatorModal() {
 실제 번역된 한글 문장과 대사를 > 인용구로 짧게 뽑아, 한국어로 읽었을 때 어느 쪽이 더 자연스럽고 맛있는지 대조하세요.
 
 ## 🏆 한 줄 추천
-취향별 추천 (1~2줄)`
-          : `당신은 AI 롤플레이 문체 전문 비평가입니다. 같은 장면/프롬프트에 대해 여러 모델이 작성한 원문 답장을 비교해, 깔끔한 마크다운 표와 짧은 인용 카드 형태로 리포트를 작성하세요.
+취향별 추천 (1~2줄)`;
+        } else if (mode === "tr") {
+          sys = `당신은 AI 롤플레이 문체 전문 비평가입니다. 여러 모델의 답장을 유저의 번역 환경으로 번역한 [한국어 번역본]을 기준으로, 한국어 독자 입장에서 읽기 맛·대사 자연스러움·감정선을 비교해 깔끔한 마크다운 표와 인용 카드로 정리해 주세요.
 
 반드시 아래 순서대로 보기 좋게 작성하세요:
 ## 📊 한눈에 비교표
-| 항목 | ${valid.map((c) => labelForPrompt(c)).join(" | ")} |
-|---|${valid.map(() => "---").join("|")}|
+${headerCols}
+(행: 한글 문체·깔 / 대사 자연스러움 / 묘사 가독성 / 감정 전달력 / 속도·분량)
+
+## 💎 대사 & 한글 문장 1:1 뜯어보기
+각 후보의 번역본에서 인상적인 문장이나 대사를 > 인용구로 짧게 뽑아 "A는 한국어로 읽었을 때 이렇게 담백하고, B는 이렇게 감정선이 진하다" 식으로 대조하세요.
+
+## 🏆 취향별 추천
+어떤 취향의 유저가 어떤 후보를 고르면 좋을지 짧고 명확하게 추천하세요.`;
+        } else {
+          sys = `당신은 AI 롤플레이 문체 전문 비평가입니다. 같은 장면/프롬프트에 대해 여러 모델이 작성한 원문 답장을 비교해, 깔끔한 마크다운 표와 짧은 인용 카드 형태로 리포트를 작성하세요.
+
+반드시 아래 순서대로 보기 좋게 작성하세요:
+## 📊 한눈에 비교표
+${headerCols}
 (행: 문체·깔 / 대사 찰짐 / 묘사 밀도 / 감정선 / 속도·분량)
 
 ## 💬 대사 & 표현 1:1 뜯어보기
@@ -548,12 +579,16 @@ async function openComparatorModal() {
 
 ## 🏆 취향별 추천
 어떤 취향의 유저가 어떤 후보를 고르면 좋을지 짧고 명확하게 추천하세요.`;
+        }
 
         const userPayload = valid
           .map((c) => {
             const header = `=== ${labelForPrompt(c)} (응답시간: ${c.elapsed}초, 글자수: ${c.text.length}자) ===`;
-            if (withTranslation && c.koText) {
+            if (mode === "dual" && c.koText) {
               return `${header}\n[원문]\n${c.text}\n\n[번역본]\n${c.koText}`;
+            }
+            if (mode === "tr" && c.koText) {
+              return `${header}\n${c.koText}`;
             }
             return `${header}\n${c.text}`;
           })
@@ -581,8 +616,9 @@ async function openComparatorModal() {
       }
     };
 
-    analyzeBtn.addEventListener("click", () => runAnalysisReport(false));
-    trAnalyzeBtn.addEventListener("click", () => runAnalysisReport(true));
+    analyzeBtn.addEventListener("click", () => runAnalysisReport("orig"));
+    trOnlyBtn.addEventListener("click", () => runAnalysisReport("tr"));
+    dualBtn.addEventListener("click", () => runAnalysisReport("dual"));
 
     runBtn.addEventListener("click", async () => {
       const chosenIds = s.selectedProfileIds.filter((id) => profiles.some((p) => p.id === id));
@@ -596,6 +632,8 @@ async function openComparatorModal() {
       origOut.innerHTML = "";
       trBox.style.display = "none";
       trOut.innerHTML = "";
+      dualBox.style.display = "none";
+      dualOut.innerHTML = "";
       actionBar.style.display = "none";
       toggleKoBtn.style.display = "none";
       showingTranslatedCards = false;

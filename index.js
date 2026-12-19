@@ -25,6 +25,58 @@ const DEFAULT_SETTINGS = {
 };
 
 let isModalOpen = false;
+let liveCompUI = null;
+const mcmpState = {
+  candidates: [],
+  isRevealed: false,
+  showingTranslatedCards: false,
+  runningGen: false,
+  customPrompt: "",
+  reports: {
+    orig: { text: "", running: false },
+    tr: { text: "", running: false },
+    dual: { text: "", running: false },
+  },
+};
+
+function playDoneChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + i * 0.11);
+      gain.gain.setValueAtTime(0.001, now + i * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + i * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.11 + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.11);
+      osc.stop(now + i * 0.11 + 0.3);
+    });
+    setTimeout(() => ctx.close?.().catch(() => {}), 800);
+  } catch {
+    // ignore audio block
+  }
+}
+
+function notifyCompDone(label) {
+  if (isModalOpen) return;
+  playDoneChime();
+  toastr.success(
+    `${label} 완료! (여기를 눌러 결과 보기)`,
+    "⚖️ 모델 비교기",
+    {
+      timeOut: 9000,
+      onclick: () => openComparatorModal(),
+    }
+  );
+}
 
 function getSettings() {
   if (!extension_settings[MODULE_NAME]) {
@@ -370,6 +422,7 @@ async function openComparatorModal() {
             <button id="mcmp_run_btn" type="button" class="menu_button mcmp_primary_btn">⚖️ 동시 비교 시작</button>
           </div>
         </div>
+        <div style="font-size:11.5px; opacity:0.8;">⏳ 돌리는 중에 팝업을 닫고 채팅하셔도 뒤에서 계속 진행돼요! 완료되면 알림음과 함께 토스트를 띄워드릴게요.</div>
       </div>
 
       <div id="mcmp_action_bar" class="mcmp_action_bar">
@@ -456,67 +509,179 @@ async function openComparatorModal() {
     const dualBox = wrapper.querySelector("#mcmp_dual_box");
     const dualOut = wrapper.querySelector("#mcmp_dual_out");
 
-    let currentCandidates = [];
-    let isRevealed = false;
-    let showingTranslatedCards = false;
-
     const updateCardTitles = () => {
-      currentCandidates.forEach((cand) => {
-        const titleEl = cand.card.querySelector(".mcmp_cand_title");
+      if (!liveCompUI) return;
+      mcmpState.candidates.forEach((cand, idx) => {
+        const card = liveCompUI.cards[idx];
+        const titleEl = card?.querySelector(".mcmp_cand_title");
         if (titleEl) {
-          titleEl.textContent = isRevealed
+          titleEl.textContent = mcmpState.isRevealed
             ? `${cand.label} · ${cand.profileName}`
             : cand.label;
         }
       });
-      revealBtn.style.display = isRevealed ? "none" : "inline-flex";
+      revealBtn.style.display = mcmpState.isRevealed ? "none" : "inline-flex";
     };
 
     const syncCardBodies = () => {
-      currentCandidates.forEach((cand) => {
+      if (!liveCompUI) return;
+      mcmpState.candidates.forEach((cand, idx) => {
         if (!cand.text || cand.error) return;
-        const bodyEl = cand.card.querySelector(".mcmp_result_body");
+        const card = liveCompUI.cards[idx];
+        const bodyEl = card?.querySelector(".mcmp_result_body");
         if (bodyEl) {
-          bodyEl.textContent = showingTranslatedCards && cand.koText ? cand.koText : cand.text;
+          bodyEl.textContent = mcmpState.showingTranslatedCards && cand.koText ? cand.koText : cand.text;
         }
       });
-      toggleKoBtn.textContent = showingTranslatedCards ? "🔤 원문 보기" : "💎 번역본 보기";
+      toggleKoBtn.textContent = mcmpState.showingTranslatedCards ? "🔤 원문 보기" : "💎 번역본 보기";
     };
 
     revealBtn.addEventListener("click", () => {
-      isRevealed = true;
+      mcmpState.isRevealed = true;
       updateCardTitles();
     });
 
     toggleKoBtn.addEventListener("click", () => {
-      showingTranslatedCards = !showingTranslatedCards;
+      mcmpState.showingTranslatedCards = !mcmpState.showingTranslatedCards;
       syncCardBodies();
     });
 
+    const createCardElement = (cand, idx) => {
+      const card = document.createElement("div");
+      card.className = "mcmp_result_card";
+      const badgeText = cand.error
+        ? "실패"
+        : cand.done
+        ? `${cand.elapsed}초 · ${cand.text.length.toLocaleString()}자`
+        : "생성 중...";
+      const bodyText = cand.error
+        ? `⚠️ 오류: ${cand.error}`
+        : cand.text
+        ? mcmpState.showingTranslatedCards && cand.koText
+          ? cand.koText
+          : cand.text
+        : "⏳ 응답을 기다리고 있어요...";
+
+      card.innerHTML = `
+        <div class="mcmp_result_head">
+          <span class="mcmp_label mcmp_cand_title">${escapeHtml(mcmpState.isRevealed ? `${cand.label} · ${cand.profileName}` : cand.label)}</span>
+          <span class="mcmp_badge mcmp_time_badge">${escapeHtml(badgeText)}</span>
+        </div>
+        <div class="mcmp_result_body">${escapeHtml(bodyText)}</div>
+        <div style="display:flex; justify-content:flex-end;">
+          <button type="button" class="menu_button mcmp_mini_btn mcmp_primary_btn mcmp_cand_adopt" ${cand.done && !cand.error ? "" : "disabled"}>✅ 이 답장 채택</button>
+        </div>
+      `;
+
+      card.querySelector(".mcmp_cand_adopt").addEventListener("click", async () => {
+        const validTexts = mcmpState.candidates.filter((c) => c.text && !c.error).map((c) => c.text);
+        const chosenPos = validTexts.indexOf(cand.text);
+        if (chosenPos === -1 || !Array.isArray(chat)) return;
+
+        if (chat.length > 0 && !chat[chat.length - 1]?.is_user) {
+          const lastMsg = chat[chat.length - 1];
+          lastMsg.swipes = validTexts;
+          lastMsg.swipe_id = chosenPos;
+          lastMsg.mes = cand.text;
+        } else {
+          chat.push({
+            name: char?.name || name2 || "Character",
+            is_user: false,
+            is_system: false,
+            send_date: Date.now(),
+            mes: cand.text,
+            swipes: validTexts,
+            swipe_id: chosenPos,
+          });
+        }
+        await saveChatConditional();
+        await reloadCurrentChat();
+        mcmpState.isRevealed = true;
+        updateCardTitles();
+        toastr.success(`${cand.label} (${cand.profileName}) 답장을 채택했어요! 다른 후보들도 스와이프에 같이 담아뒀어요.`);
+      });
+
+      return card;
+    };
+
+    liveCompUI = {
+      cards: [],
+      runBtn,
+      actionBar,
+      reportHint,
+      toggleKoBtn,
+      updateCardTitles,
+      syncCardBodies,
+      reports: {
+        orig: { btn: analyzeBtn, box: origBox, out: origOut },
+        tr: { btn: trOnlyBtn, box: trBox, out: trOut },
+        dual: { btn: dualBtn, box: dualBox, out: dualOut },
+      },
+    };
+
+    if (mcmpState.customPrompt) customInput.value = mcmpState.customPrompt;
+    customInput.addEventListener("input", () => {
+      mcmpState.customPrompt = customInput.value;
+    });
+
+    if (mcmpState.candidates.length > 0) {
+      mcmpState.candidates.forEach((cand, idx) => {
+        const card = createCardElement(cand, idx);
+        liveCompUI.cards.push(card);
+        grid.appendChild(card);
+      });
+      if (!mcmpState.runningGen) {
+        actionBar.style.display = "flex";
+        reportHint.style.display = "block";
+        if (mcmpState.candidates.some((c) => c.koText)) {
+          toggleKoBtn.style.display = "inline-flex";
+        }
+        updateCardTitles();
+        syncCardBodies();
+      } else {
+        runBtn.disabled = true;
+      }
+    }
+
+    for (const key of ["orig", "tr", "dual"]) {
+      const rState = mcmpState.reports[key];
+      const rUI = liveCompUI.reports[key];
+      if (rState.text || rState.running) {
+        rUI.box.style.display = "block";
+        rUI.box.open = true;
+        if (rState.text) renderReportHtml(rUI.out, rState.text);
+        if (rState.running) rUI.btn.disabled = true;
+      }
+    }
+
     // mode: "orig" | "tr" | "dual"
     const runAnalysisReport = async (mode) => {
-      const valid = currentCandidates.filter((c) => c.text && !c.error);
+      const valid = mcmpState.candidates.filter((c) => c.text && !c.error);
       if (valid.length < 2) {
         toastr.info("비교 분석할 정상 응답이 최소 2개 필요해요.");
         return;
       }
 
-      const modeMap = {
-        orig: { btn: analyzeBtn, box: origBox, out: origOut, needTr: false },
-        tr: { btn: trOnlyBtn, box: trBox, out: trOut, needTr: true },
-        dual: { btn: dualBtn, box: dualBox, out: dualOut, needTr: true },
-      };
-      const { btn: targetBtn, box: targetBox, out: targetOut, needTr } = modeMap[mode];
+      const rState = mcmpState.reports[mode];
+      const needTr = mode === "tr" || mode === "dual";
+      rState.running = true;
+      rState.text = "";
 
-      targetBtn.disabled = true;
-      targetBox.style.display = "block";
-      targetBox.open = true;
+      if (liveCompUI?.reports[mode]) {
+        liveCompUI.reports[mode].btn.disabled = true;
+        liveCompUI.reports[mode].box.style.display = "block";
+        liveCompUI.reports[mode].box.open = true;
+      }
+
       const analyzerId = resolveAnalyzerProfileId();
-      const labelForPrompt = (c) => (isRevealed ? `${c.label} (${c.profileName})` : c.label);
+      const labelForPrompt = (c) => (mcmpState.isRevealed ? `${c.label} (${c.profileName})` : c.label);
 
       try {
         if (needTr) {
-          targetOut.innerHTML = "💎 현재 번역 환경으로 각 후보를 한국어로 번역하고 있어요...";
+          rState.text = "💎 현재 번역 환경으로 각 후보를 한국어로 번역하고 있어요...";
+          if (liveCompUI?.reports[mode]) {
+            liveCompUI.reports[mode].out.innerHTML = rState.text;
+          }
           await Promise.all(
             valid.map(async (c) => {
               if (!c.koText) {
@@ -524,17 +689,23 @@ async function openComparatorModal() {
               }
             })
           );
-          showingTranslatedCards = true;
-          toggleKoBtn.style.display = "inline-flex";
-          syncCardBodies();
+          mcmpState.showingTranslatedCards = true;
+          if (liveCompUI) {
+            liveCompUI.toggleKoBtn.style.display = "inline-flex";
+            liveCompUI.syncCardBodies();
+          }
         }
 
-        targetOut.innerHTML =
+        const waitMsg =
           mode === "dual"
             ? "⚖️ 원문 문체 + 번역본 한글 맛까지 2중 비교 리포트를 작성하고 있어요..."
             : mode === "tr"
             ? "💎 번역된 한글 문장·대사 맛을 비교 리포트로 작성하고 있어요..."
             : "🔬 원문 대사·문체·표현을 뜯어서 비교 리포트를 작성하고 있어요...";
+        rState.text = waitMsg;
+        if (liveCompUI?.reports[mode]) {
+          liveCompUI.reports[mode].out.innerHTML = waitMsg;
+        }
 
         const headerCols = `| 항목 | ${valid.map((c) => labelForPrompt(c)).join(" | ")} |\n|---|${valid.map(() => "---").join("|")}|`;
 
@@ -596,7 +767,7 @@ ${headerCols}
           })
           .join("\n\n");
 
-        await sendToProfile(
+        const finalReport = await sendToProfile(
           analyzerId,
           [
             { role: "system", content: sys },
@@ -607,14 +778,26 @@ ${headerCols}
             maxTokens: 12288,
             temperature: 0.35,
             onDelta: (full) => {
-              renderReportHtml(targetOut, full);
+              rState.text = full;
+              if (liveCompUI?.reports[mode]) {
+                renderReportHtml(liveCompUI.reports[mode].out, full);
+              }
             },
           }
         );
+        rState.text = finalReport;
+        const labelMap = { orig: "원문 비교 리포트", tr: "번역 비교 리포트", dual: "원문+번역 리포트" };
+        notifyCompDone(labelMap[mode]);
       } catch (err) {
-        targetOut.textContent = `⚠️ 분석 오류: ${err.message}`;
+        rState.text = `⚠️ 분석 오류: ${err.message}`;
+        if (liveCompUI?.reports[mode]) {
+          liveCompUI.reports[mode].out.textContent = rState.text;
+        }
       } finally {
-        targetBtn.disabled = false;
+        rState.running = false;
+        if (liveCompUI?.reports[mode]) {
+          liveCompUI.reports[mode].btn.disabled = false;
+        }
       }
     };
 
@@ -629,6 +812,14 @@ ${headerCols}
         return;
       }
 
+      mcmpState.runningGen = true;
+      mcmpState.showingTranslatedCards = false;
+      mcmpState.reports = {
+        orig: { text: "", running: false },
+        tr: { text: "", running: false },
+        dual: { text: "", running: false },
+      };
+
       runBtn.disabled = true;
       origBox.style.display = "none";
       origOut.innerHTML = "";
@@ -639,106 +830,76 @@ ${headerCols}
       actionBar.style.display = "none";
       reportHint.style.display = "none";
       toggleKoBtn.style.display = "none";
-      showingTranslatedCards = false;
       grid.innerHTML = "";
+      liveCompUI.cards = [];
 
       const messages = buildComparisonMessages(customInput.value);
       const chosenProfiles = chosenIds.map((id) => profiles.find((p) => p.id === id));
       const orderedProfiles = s.blindMode ? shuffleArray(chosenProfiles) : chosenProfiles;
-      isRevealed = !s.blindMode;
+      mcmpState.isRevealed = !s.blindMode;
 
       const letters = ["A", "B", "C", "D", "E", "F"];
-      currentCandidates = orderedProfiles.map((p, idx) => {
-        const label = `후보 ${letters[idx] || idx + 1}`;
-        const card = document.createElement("div");
-        card.className = "mcmp_result_card";
-        card.innerHTML = `
-          <div class="mcmp_result_head">
-            <span class="mcmp_label mcmp_cand_title">${escapeHtml(isRevealed ? `${label} · ${p.name}` : label)}</span>
-            <span class="mcmp_badge mcmp_time_badge">생성 중...</span>
-          </div>
-          <div class="mcmp_result_body">⏳ 응답을 기다리고 있어요...</div>
-          <div style="display:flex; justify-content:flex-end;">
-            <button type="button" class="menu_button mcmp_mini_btn mcmp_primary_btn mcmp_cand_adopt" disabled>✅ 이 답장 채택</button>
-          </div>
-        `;
-        grid.appendChild(card);
-
+      mcmpState.candidates = orderedProfiles.map((p, idx) => {
         const cand = {
-          label,
+          label: `후보 ${letters[idx] || idx + 1}`,
           profileId: p.id,
           profileName: p.name,
-          card,
           text: "",
           koText: "",
           elapsed: "0.0",
           error: null,
+          done: false,
         };
-        card.querySelector(".mcmp_cand_adopt").addEventListener("click", async () => {
-          const validTexts = currentCandidates.filter((c) => c.text && !c.error).map((c) => c.text);
-          const chosenPos = validTexts.indexOf(cand.text);
-          if (chosenPos === -1 || !Array.isArray(chat)) return;
-
-          if (chat.length > 0 && !chat[chat.length - 1]?.is_user) {
-            const lastMsg = chat[chat.length - 1];
-            lastMsg.swipes = validTexts;
-            lastMsg.swipe_id = chosenPos;
-            lastMsg.mes = cand.text;
-          } else {
-            chat.push({
-              name: char?.name || name2 || "Character",
-              is_user: false,
-              is_system: false,
-              send_date: Date.now(),
-              mes: cand.text,
-              swipes: validTexts,
-              swipe_id: chosenPos,
-            });
-          }
-          await saveChatConditional();
-          await reloadCurrentChat();
-          isRevealed = true;
-          updateCardTitles();
-          toastr.success(`${cand.label} (${cand.profileName}) 답장을 채택했어요! 다른 후보들도 스와이프에 같이 담아뒀어요.`);
-        });
-
+        const card = createCardElement(cand, idx);
+        liveCompUI.cards.push(card);
+        grid.appendChild(card);
         return cand;
       });
 
       await Promise.all(
-        currentCandidates.map(async (cand) => {
+        mcmpState.candidates.map(async (cand, idx) => {
           const t0 = performance.now();
-          const bodyEl = cand.card.querySelector(".mcmp_result_body");
-          const badgeEl = cand.card.querySelector(".mcmp_time_badge");
-          const adoptBtn = cand.card.querySelector(".mcmp_cand_adopt");
-
           try {
             const out = await sendToProfile(cand.profileId, messages, {
               includePreset: true,
               maxTokens: 8192,
               onDelta: (partial) => {
                 cand.text = partial;
-                bodyEl.textContent = partial;
+                const card = liveCompUI?.cards[idx];
+                const bodyEl = card?.querySelector(".mcmp_result_body");
+                if (bodyEl) bodyEl.textContent = partial;
               },
             });
             cand.text = out;
             cand.elapsed = ((performance.now() - t0) / 1000).toFixed(1);
-            bodyEl.textContent = out;
-            badgeEl.textContent = `${cand.elapsed}초 · ${out.length.toLocaleString()}자`;
-            adoptBtn.disabled = false;
+            cand.done = true;
+            const card = liveCompUI?.cards[idx];
+            if (card) {
+              card.querySelector(".mcmp_result_body").textContent = out;
+              card.querySelector(".mcmp_time_badge").textContent = `${cand.elapsed}초 · ${out.length.toLocaleString()}자`;
+              card.querySelector(".mcmp_cand_adopt").disabled = false;
+            }
           } catch (err) {
             cand.error = err.message;
             cand.elapsed = ((performance.now() - t0) / 1000).toFixed(1);
-            badgeEl.textContent = "실패";
-            bodyEl.textContent = `⚠️ 오류: ${err.message}`;
+            cand.done = true;
+            const card = liveCompUI?.cards[idx];
+            if (card) {
+              card.querySelector(".mcmp_time_badge").textContent = "실패";
+              card.querySelector(".mcmp_result_body").textContent = `⚠️ 오류: ${err.message}`;
+            }
           }
         })
       );
 
-      actionBar.style.display = "flex";
-      reportHint.style.display = "block";
-      updateCardTitles();
-      runBtn.disabled = false;
+      mcmpState.runningGen = false;
+      if (liveCompUI) {
+        liveCompUI.actionBar.style.display = "flex";
+        liveCompUI.reportHint.style.display = "block";
+        liveCompUI.updateCardTitles();
+        liveCompUI.runBtn.disabled = false;
+      }
+      notifyCompDone("모델 동시 비교");
     });
 
     await callGenericPopup(wrapper, POPUP_TYPE.TEXT, "", {
@@ -748,6 +909,7 @@ ${headerCols}
       okButton: "닫기",
     });
   } finally {
+    liveCompUI = null;
     isModalOpen = false;
   }
 }
@@ -767,8 +929,7 @@ async function selfUpdateExtension() {
     if (data?.isUpToDate) {
       toastr.info("이미 최신 버전이에요!");
     } else {
-      toastr.success("업데이트 완료! 잠시 후 새로고침합니다.");
-      setTimeout(() => location.reload(), 900);
+      toastr.success("업데이트 완료! 새로고침하면 적용됩니다.");
     }
   } catch (err) {
     toastr.error(err.message);

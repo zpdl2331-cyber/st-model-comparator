@@ -45,6 +45,7 @@ const mcmpState = {
   showingTranslatedCards: Boolean(initialSaved?.showingTranslatedCards),
   runningGen: false,
   customPrompt: initialSaved?.customPrompt || "",
+  usedCustomPrompt: initialSaved?.usedCustomPrompt || "",
   reports: {
     orig: { text: initialSaved?.reports?.orig?.text || "", running: false },
     tr: { text: initialSaved?.reports?.tr?.text || "", running: false },
@@ -61,6 +62,7 @@ function saveCompState() {
         isRevealed: mcmpState.isRevealed,
         showingTranslatedCards: mcmpState.showingTranslatedCards,
         customPrompt: mcmpState.customPrompt,
+        usedCustomPrompt: mcmpState.usedCustomPrompt,
         reports: {
           orig: { text: mcmpState.reports.orig.text || "" },
           tr: { text: mcmpState.reports.tr.text || "" },
@@ -670,12 +672,30 @@ async function openComparatorModal() {
         const chosenPos = validTexts.indexOf(cand.text);
         if (chosenPos === -1 || !Array.isArray(chat)) return;
 
-        if (chat.length > 0 && !chat[chat.length - 1]?.is_user) {
+        if (!mcmpState.usedCustomPrompt && chat.length > 0 && !chat[chat.length - 1]?.is_user) {
           const lastMsg = chat[chat.length - 1];
-          lastMsg.swipes = validTexts;
-          lastMsg.swipe_id = chosenPos;
+          const existing = Array.isArray(lastMsg.swipes) && lastMsg.swipes.length > 0
+            ? lastMsg.swipes
+            : lastMsg.mes
+            ? [lastMsg.mes]
+            : [];
+          const merged = [...existing];
+          for (const t of validTexts) {
+            if (!merged.includes(t)) merged.push(t);
+          }
+          lastMsg.swipes = merged;
+          lastMsg.swipe_id = merged.indexOf(cand.text);
           lastMsg.mes = cand.text;
         } else {
+          if (mcmpState.usedCustomPrompt) {
+            chat.push({
+              name: name1 || "User",
+              is_user: true,
+              is_system: false,
+              send_date: Date.now(),
+              mes: mcmpState.usedCustomPrompt,
+            });
+          }
           chat.push({
             name: char?.name || name2 || "Character",
             is_user: false,
@@ -970,6 +990,7 @@ ${headerCols}
       grid.innerHTML = "";
       liveCompUI.cards = [];
 
+      mcmpState.usedCustomPrompt = customInput.value.trim();
       const messages = buildComparisonMessages(customInput.value);
       const chosenProfiles = chosenIds.map((id) => profiles.find((p) => p.id === id));
       const orderedProfiles = s.blindMode ? shuffleArray(chosenProfiles) : chosenProfiles;

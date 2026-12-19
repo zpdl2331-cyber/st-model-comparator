@@ -360,7 +360,7 @@ async function openComparatorModal() {
       <div class="mcmp_box">
         <div class="mcmp_label">비교할 연결 프로필 고르기 (2~4개 추천)</div>
         <div id="mcmp_profile_chips" class="mcmp_profile_chips"></div>
-        <textarea id="mcmp_custom_prompt" class="text_pole" style="width:100%; min-height:48px; box-sizing:border-box;" placeholder="(선택) 특정 테스트 상황 입력 — 비워두면 지금 채팅의 직전 턴에서 바로 이어서 답장을 받습니다."></textarea>
+        <textarea id="mcmp_custom_prompt" class="text_pole" style="width:100%; min-height:48px; box-sizing:border-box;" placeholder="(선택) 내 대사나 상황 지시 입력 — 비워두면 직전 턴에서 바로 이어서 답장을 받습니다. (예: 갑자기 정전이 된다)"></textarea>
         <div class="mcmp_controls">
           <label class="mcmp_row" style="gap:8px;">
             <input id="mcmp_blind_chk" type="checkbox" class="mcmp_switch" ${s.blindMode ? "checked" : ""} />
@@ -379,6 +379,7 @@ async function openComparatorModal() {
         <button id="mcmp_tr_only_btn" type="button" class="menu_button mcmp_primary_btn">💎 번역만 비교</button>
         <button id="mcmp_dual_btn" type="button" class="menu_button mcmp_primary_btn">⚖️ 원문+번역 둘 다</button>
       </div>
+      <div id="mcmp_report_hint" style="display:none; font-size:11.5px; opacity:0.8;">※ 각 리포트는 아래에 따로 쌓이므로, 읽는 도중에 다른 비교를 눌러도 사라지지 않아요.</div>
 
       <div id="mcmp_results_grid" class="mcmp_grid"></div>
 
@@ -441,6 +442,7 @@ async function openComparatorModal() {
     const runBtn = wrapper.querySelector("#mcmp_run_btn");
     const customInput = wrapper.querySelector("#mcmp_custom_prompt");
     const actionBar = wrapper.querySelector("#mcmp_action_bar");
+    const reportHint = wrapper.querySelector("#mcmp_report_hint");
     const revealBtn = wrapper.querySelector("#mcmp_reveal_btn");
     const toggleKoBtn = wrapper.querySelector("#mcmp_toggle_ko_btn");
     const analyzeBtn = wrapper.querySelector("#mcmp_analyze_btn");
@@ -543,7 +545,7 @@ async function openComparatorModal() {
 반드시 아래 순서대로 보기 좋게 작성하세요:
 ## 📊 한눈에 비교표
 ${headerCols}
-(행: 문체·깔 / 대사 찰짐 / 묘사 밀도 / 감정선 / 번역 후 읽기 맛)
+(행: 문체·깔 / 대사 찰짐 / 묘사 밀도 / 감정선 / 번역 후 읽기 맛 / 속도·분량 — 전달된 응답시간(초)과 글자수를 그대로 표기)
 
 ## 💬 1) 원문 표현 뜯어보기
 각 후보의 원문 핵심 문장을 > 인용구로 짧게 뽑아 표현·어휘·뉘앙스 차이를 설명하세요.
@@ -559,7 +561,7 @@ ${headerCols}
 반드시 아래 순서대로 보기 좋게 작성하세요:
 ## 📊 한눈에 비교표
 ${headerCols}
-(행: 한글 문체·깔 / 대사 자연스러움 / 묘사 가독성 / 감정 전달력 / 속도·분량)
+(행: 한글 문체·깔 / 대사 자연스러움 / 묘사 가독성 / 감정 전달력 / 속도·분량 — 전달된 응답시간(초)과 글자수를 그대로 표기)
 
 ## 💎 대사 & 한글 문장 1:1 뜯어보기
 각 후보의 번역본에서 인상적인 문장이나 대사를 > 인용구로 짧게 뽑아 "A는 한국어로 읽었을 때 이렇게 담백하고, B는 이렇게 감정선이 진하다" 식으로 대조하세요.
@@ -572,7 +574,7 @@ ${headerCols}
 반드시 아래 순서대로 보기 좋게 작성하세요:
 ## 📊 한눈에 비교표
 ${headerCols}
-(행: 문체·깔 / 대사 찰짐 / 묘사 밀도 / 감정선 / 속도·분량)
+(행: 문체·깔 / 대사 찰짐 / 묘사 밀도 / 감정선 / 속도·분량 — 전달된 응답시간(초)과 글자수를 그대로 표기)
 
 ## 💬 대사 & 표현 1:1 뜯어보기
 각 후보에서 실제로 쓴 인상적인 문장/대사를 > 인용구로 짧게 인용하면서 "A는 이렇게 담백하게 쳤고, B는 이렇게 감성적으로 풀었다" 식으로 구체적으로 대조하세요.
@@ -635,6 +637,7 @@ ${headerCols}
       dualBox.style.display = "none";
       dualOut.innerHTML = "";
       actionBar.style.display = "none";
+      reportHint.style.display = "none";
       toggleKoBtn.style.display = "none";
       showingTranslatedCards = false;
       grid.innerHTML = "";
@@ -733,6 +736,7 @@ ${headerCols}
       );
 
       actionBar.style.display = "flex";
+      reportHint.style.display = "block";
       updateCardTitles();
       runBtn.disabled = false;
     });

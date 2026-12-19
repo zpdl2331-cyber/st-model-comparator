@@ -1,0 +1,705 @@
+import { extension_settings, getContext } from "../../../extensions.js";
+import { POPUP_TYPE, callGenericPopup } from "../../../popup.js";
+import {
+  saveSettingsDebounced,
+  characters,
+  this_chid,
+  chat,
+  user_avatar,
+  name1,
+  name2,
+  getRequestHeaders,
+  saveChatConditional,
+  reloadCurrentChat,
+} from "../../../../script.js";
+import { power_user } from "../../../power-user.js";
+
+const MODULE_NAME = "model_comparator";
+
+const DEFAULT_SETTINGS = {
+  showInWandMenu: true,
+  analyzerProfileId: "",
+  selectedProfileIds: [],
+  blindMode: true,
+};
+
+let isModalOpen = false;
+
+function getSettings() {
+  if (!extension_settings[MODULE_NAME]) {
+    extension_settings[MODULE_NAME] = { ...DEFAULT_SETTINGS };
+  }
+  const s = extension_settings[MODULE_NAME];
+  for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
+    if (s[k] === undefined) s[k] = v;
+  }
+  if (!Array.isArray(s.selectedProfileIds)) s.selectedProfileIds = [];
+  return s;
+}
+
+function saveSettings() {
+  saveSettingsDebounced();
+}
+
+function getExtensionFolderName() {
+  try {
+    const url = new URL(import.meta.url);
+    const parts = url.pathname.split("/").filter(Boolean);
+    const idx = parts.lastIndexOf("third-party");
+    if (idx !== -1 && parts[idx + 1]) {
+      return decodeURIComponent(parts[idx + 1]);
+    }
+    if (parts.length >= 2) {
+      return decodeURIComponent(parts[parts.length - 2]);
+    }
+  } catch (err) {
+    console.warn(`[${MODULE_NAME}] 폴더명 추론 실패:`, err);
+  }
+  return "st-model-comparator";
+}
+
+function getProfileOptions() {
+  const ctx = getContext();
+  const cm = ctx?.extensionSettings?.connectionManager;
+  const profiles = Array.isArray(cm?.profiles) ? cm.profiles : [];
+  return profiles.map((p) => ({
+    id: p.id,
+    name: p.name || p.id,
+    selected: p.id === cm?.selectedProfile,
+  }));
+}
+
+function resolveAnalyzerProfileId() {
+  const s = getSettings();
+  const profiles = getProfileOptions();
+  if (s.analyzerProfileId && profiles.some((p) => p.id === s.analyzerProfileId)) {
+    return s.analyzerProfileId;
+  }
+  const active = profiles.find((p) => p.selected);
+  return active ? active.id : profiles[0]?.id || "";
+}
+
+function populateAnalyzerSelect(selectEl) {
+  if (!selectEl) return;
+  const s = getSettings();
+  const profiles = getProfileOptions();
+  selectEl.innerHTML = "";
+  if (profiles.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "연결 프로필 없음";
+    selectEl.appendChild(opt);
+    return;
+  }
+  const activeOpt = document.createElement("option");
+  activeOpt.value = "";
+  const activeProfile = profiles.find((p) => p.selected);
+  activeOpt.textContent = activeProfile
+    ? `현재 프로필 (${activeProfile.name})`
+    : "현재 프로필 사용";
+  selectEl.appendChild(activeOpt);
+
+  for (const p of profiles) {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = p.name;
+    if (s.analyzerProfileId === p.id) opt.selected = true;
+    selectEl.appendChild(opt);
+  }
+}
+
+function extractStreamDelta(chunk) {
+  if (!chunk) return "";
+  if (typeof chunk === "string") return chunk;
+  return (
+    chunk?.choices?.[0]?.delta?.content ??
+    chunk?.choices?.[0]?.message?.content ??
+    chunk?.delta?.text ??
+    chunk?.content ??
+    chunk?.text ??
+    ""
+  );
+}
+
+function extractCompleteText(res) {
+  if (!res) return "";
+  if (typeof res === "string") return res;
+  return (
+    res?.content ??
+    res?.choices?.[0]?.message?.content ??
+    res?.text ??
+    ""
+  );
+}
+
+async function sendToProfile(profileId, messages, { includePreset = false, maxTokens = 2400, temperature, onDelta } = {}) {
+  const ctx = getContext();
+  const svc = ctx?.ConnectionManagerRequestService;
+  if (!svc || typeof svc.sendRequest !== "function") {
+    throw new Error("ConnectionManagerRequestService를 찾을 수 없습니다.");
+  }
+
+  const override = temperature !== undefined ? { temperature } : {};
+  if (typeof onDelta === "function") {
+    try {
+      const streamRes = await svc.sendRequest(
+        profileId,
+        messages,
+        maxTokens,
+        { stream: true, extractData: true, includePreset, includeInstruct: includePreset },
+        { ...override, stream: true }
+      );
+      if (streamRes && typeof streamRes[Symbol.asyncIterator] === "function") {
+        let full = "";
+        for await (const chunk of streamRes) {
+          const delta = extractStreamDelta(chunk);
+          if (delta) {
+            full += delta;
+            onDelta(full);
+          }
+        }
+        if (full.trim()) return full.trim();
+      } else {
+        const direct = extractCompleteText(streamRes);
+        if (direct.trim()) {
+          onDelta(direct.trim());
+          return direct.trim();
+        }
+      }
+    } catch (err) {
+      console.warn(`[${MODULE_NAME}] 스트리밍 실패, 일반 요청으로 전환:`, err);
+    }
+  }
+
+  const res = await svc.sendRequest(
+    profileId,
+    messages,
+    maxTokens,
+    { stream: false, extractData: true, includePreset, includeInstruct: includePreset },
+    { ...override, stream: false }
+  );
+  const text = extractCompleteText(res).trim();
+  if (!text) throw new Error("빈 응답을 반환했습니다.");
+  if (typeof onDelta === "function") onDelta(text);
+  return text;
+}
+
+function stripThinkingAndNoise(text) {
+  return String(text || "")
+    .replace(/<details[\s\S]*?<\/details>/gi, "")
+    .replace(/<think[\s\S]*?<\/think>/gi, "")
+    .trim();
+}
+
+function buildComparisonMessages(customPromptText = "") {
+  const chid = Number(this_chid);
+  const char = Number.isInteger(chid) && chid >= 0 ? characters[chid] : null;
+  const messages = [];
+
+  if (char) {
+    const personaDesc = power_user?.persona_descriptions?.[user_avatar]?.description || "";
+    const sysParts = [
+      `[Character: ${char.name || name2 || "Character"}]`,
+      char.description ? `Description:\n${char.description}` : "",
+      char.personality ? `Personality:\n${char.personality}` : "",
+      char.scenario ? `Scenario:\n${char.scenario}` : "",
+      personaDesc ? `[User (${name1 || "User"}) Persona]\n${personaDesc}` : "",
+    ].filter(Boolean);
+    if (sysParts.length > 0) {
+      messages.push({ role: "system", content: sysParts.join("\n\n") });
+    }
+  }
+
+  if (Array.isArray(chat) && chat.length > 0) {
+    // Exclude trailing AI message so models generate fresh alternatives for the same turn
+    const endIdx = !chat[chat.length - 1]?.is_user ? chat.length - 1 : chat.length;
+    const recent = chat.slice(Math.max(0, endIdx - 18), endIdx);
+    for (const m of recent) {
+      if (m?.is_system) continue;
+      const cleaned = stripThinkingAndNoise(m?.mes);
+      if (!cleaned) continue;
+      messages.push({
+        role: m.is_user ? "user" : "assistant",
+        content: cleaned,
+      });
+    }
+  }
+
+  if (customPromptText.trim()) {
+    messages.push({ role: "user", content: customPromptText.trim() });
+  } else if (messages.filter((m) => m.role !== "system").length === 0) {
+    messages.push({
+      role: "user",
+      content: "Continue the scene naturally in character.",
+    });
+  }
+
+  return messages;
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+async function openComparatorModal() {
+  if (isModalOpen) return;
+  const profiles = getProfileOptions();
+  if (profiles.length < 2) {
+    toastr.info("비교하려면 연결 프로필이 최소 2개 필요해요!");
+    return;
+  }
+
+  isModalOpen = true;
+  try {
+    const s = getSettings();
+    if (s.selectedProfileIds.length === 0) {
+      s.selectedProfileIds = profiles.slice(0, Math.min(3, profiles.length)).map((p) => p.id);
+      saveSettings();
+    }
+
+    const chid = Number(this_chid);
+    const char = Number.isInteger(chid) && chid >= 0 ? characters[chid] : null;
+    const targetLabel = char ? `현재 캐릭터: ${char.name}` : "자유 테스트 (선택된 캐릭터 없음)";
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "mcmp_modal";
+    wrapper.innerHTML = `
+      <div class="mcmp_header">
+        <div>
+          <div class="mcmp_title">⚖️ 모델 비교기</div>
+          <div style="font-size:12px; opacity:0.8;">${escapeHtml(targetLabel)}</div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span style="font-size:12px; opacity:0.85;">분석·번역 모델:</span>
+          <select id="mcmp_modal_analyzer" class="text_pole" style="min-width:150px; margin:0;"></select>
+        </div>
+      </div>
+
+      <div class="mcmp_box">
+        <div class="mcmp_label">비교할 연결 프로필 고르기 (2~4개 추천)</div>
+        <div id="mcmp_profile_chips" class="mcmp_profile_chips"></div>
+        <textarea id="mcmp_custom_prompt" class="text_pole" style="width:100%; min-height:48px; box-sizing:border-box;" placeholder="(선택) 특정 테스트 상황 입력 — 비워두면 지금 채팅의 직전 턴에서 바로 이어서 답장을 받습니다."></textarea>
+        <div class="mcmp_controls">
+          <label class="mcmp_row" style="gap:8px;">
+            <input id="mcmp_blind_chk" type="checkbox" class="mcmp_switch" ${s.blindMode ? "checked" : ""} />
+            <span class="mcmp_label">🙈 블라인드 모드 (이름 가리고 비교)</span>
+          </label>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button id="mcmp_run_btn" type="button" class="menu_button mcmp_primary_btn">⚖️ 동시 비교 시작</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="mcmp_action_bar" style="display:none; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button id="mcmp_reveal_btn" type="button" class="menu_button">👀 모델 이름 공개</button>
+          <button id="mcmp_tr_all_btn" type="button" class="menu_button">🌐 전부 한국어 번역</button>
+        </div>
+        <button id="mcmp_analyze_btn" type="button" class="menu_button mcmp_primary_btn">🔬 대사·문체·표현 뜯어비교</button>
+      </div>
+
+      <div id="mcmp_results_grid" class="mcmp_grid"></div>
+
+      <div id="mcmp_analysis_box" class="mcmp_box" style="display:none;">
+        <div class="mcmp_label">🔬 소믈리에 뜯어보기 리포트</div>
+        <div id="mcmp_analysis_out" class="mcmp_analysis_out"></div>
+      </div>
+    `;
+
+    // Analyzer select sync
+    const analyzerSel = wrapper.querySelector("#mcmp_modal_analyzer");
+    populateAnalyzerSelect(analyzerSel);
+    analyzerSel.addEventListener("change", () => {
+      s.analyzerProfileId = analyzerSel.value;
+      saveSettings();
+      const drawerSel = document.getElementById("mcmp_analyzer_profile");
+      if (drawerSel) drawerSel.value = s.analyzerProfileId;
+    });
+
+    // Profile chips
+    const chipsBox = wrapper.querySelector("#mcmp_profile_chips");
+    const renderChips = () => {
+      chipsBox.innerHTML = "";
+      for (const p of profiles) {
+        const isSel = s.selectedProfileIds.includes(p.id);
+        const chip = document.createElement("label");
+        chip.className = `mcmp_pchip ${isSel ? "selected" : ""}`;
+        chip.innerHTML = `<input type="checkbox" ${isSel ? "checked" : ""} style="margin:0;" /> <span>${escapeHtml(p.name)}</span>`;
+        const cb = chip.querySelector("input");
+        cb.addEventListener("change", () => {
+          if (cb.checked) {
+            if (!s.selectedProfileIds.includes(p.id)) s.selectedProfileIds.push(p.id);
+          } else {
+            s.selectedProfileIds = s.selectedProfileIds.filter((id) => id !== p.id);
+          }
+          saveSettings();
+          chip.classList.toggle("selected", cb.checked);
+        });
+        chipsBox.appendChild(chip);
+      }
+    };
+    renderChips();
+
+    const blindChk = wrapper.querySelector("#mcmp_blind_chk");
+    blindChk.addEventListener("change", () => {
+      s.blindMode = blindChk.checked;
+      saveSettings();
+    });
+
+    const runBtn = wrapper.querySelector("#mcmp_run_btn");
+    const customInput = wrapper.querySelector("#mcmp_custom_prompt");
+    const actionBar = wrapper.querySelector("#mcmp_action_bar");
+    const revealBtn = wrapper.querySelector("#mcmp_reveal_btn");
+    const trAllBtn = wrapper.querySelector("#mcmp_tr_all_btn");
+    const analyzeBtn = wrapper.querySelector("#mcmp_analyze_btn");
+    const grid = wrapper.querySelector("#mcmp_results_grid");
+    const analysisBox = wrapper.querySelector("#mcmp_analysis_box");
+    const analysisOut = wrapper.querySelector("#mcmp_analysis_out");
+
+    let currentCandidates = [];
+    let isRevealed = false;
+
+    const updateCardTitles = () => {
+      currentCandidates.forEach((cand, idx) => {
+        const titleEl = cand.card.querySelector(".mcmp_cand_title");
+        if (titleEl) {
+          titleEl.textContent = isRevealed
+            ? `${cand.label} · ${cand.profileName}`
+            : cand.label;
+        }
+      });
+      revealBtn.style.display = isRevealed ? "none" : "inline-flex";
+    };
+
+    revealBtn.addEventListener("click", () => {
+      isRevealed = true;
+      updateCardTitles();
+    });
+
+    const translateCandidate = async (cand) => {
+      if (!cand.text || cand.error) return;
+      const bodyEl = cand.card.querySelector(".mcmp_result_body");
+      const trBtn = cand.card.querySelector(".mcmp_cand_tr");
+      if (cand.showingKo && cand.koText) {
+        bodyEl.textContent = cand.text;
+        cand.showingKo = false;
+        trBtn.textContent = "🌐 번역";
+        return;
+      }
+      if (cand.koText) {
+        bodyEl.textContent = cand.koText;
+        cand.showingKo = true;
+        trBtn.textContent = "🔤 원문";
+        return;
+      }
+      trBtn.disabled = true;
+      trBtn.textContent = "번역 중...";
+      try {
+        const analyzerId = resolveAnalyzerProfileId();
+        const ko = await sendToProfile(
+          analyzerId,
+          [
+            {
+              role: "system",
+              content:
+                "Translate the following roleplay response into natural Korean literary prose. Output ONLY the Korean translation.",
+            },
+            { role: "user", content: cand.text },
+          ],
+          { includePreset: false, maxTokens: 4096, temperature: 0.2 }
+        );
+        cand.koText = ko;
+        cand.showingKo = true;
+        bodyEl.textContent = ko;
+        trBtn.textContent = "🔤 원문";
+      } catch (err) {
+        toastr.error(`번역 실패: ${err.message}`);
+        trBtn.textContent = "🌐 번역";
+      } finally {
+        trBtn.disabled = false;
+      }
+    };
+
+    trAllBtn.addEventListener("click", async () => {
+      trAllBtn.disabled = true;
+      await Promise.all(currentCandidates.map((c) => translateCandidate(c)));
+      trAllBtn.disabled = false;
+    });
+
+    analyzeBtn.addEventListener("click", async () => {
+      const valid = currentCandidates.filter((c) => c.text && !c.error);
+      if (valid.length < 2) {
+        toastr.info("비교 분석할 정상 응답이 최소 2개 필요해요.");
+        return;
+      }
+      analyzeBtn.disabled = true;
+      analysisBox.style.display = "flex";
+      analysisOut.textContent = "🔬 대사·문체·표현을 하나하나 뜯어서 비교하고 있어요...";
+
+      try {
+        const analyzerId = resolveAnalyzerProfileId();
+        const labelForPrompt = (c) => (isRevealed ? `${c.label} (${c.profileName})` : c.label);
+        const sys = `당신은 AI 롤플레이 문체 전문 비평가입니다. 같은 장면/프롬프트에 대해 여러 모델이 작성한 답장들을 받아서, 한국 유저가 한눈에 차이를 체감할 수 있도록 아주 구체적이고 찰지게 비교 분석해 주세요.
+
+반드시 아래 3단계로 작성하세요:
+1. 📊 한눈에 비교: 각 후보의 문체/분위기, 대사 찰짐, 묘사 밀도, 감정선 특징을 핵심 키워드로 비교
+2. 💬 대사 & 표현 1:1 뜯어보기: 각 후보에서 실제로 쓴 문장이나 대사를 짧게 인용하면서 "이 장면에서 A는 이렇게 담백하게 쳤고, B는 이렇게 감성적으로 풀었다" 식으로 구체적 대조!
+3. 🏆 취향별 추천: 어떤 취향의 유저가 어떤 후보를 고르면 좋을지 한 줄 추천`;
+
+        const userPayload = valid
+          .map(
+            (c) =>
+              `=== ${labelForPrompt(c)} (응답시간: ${c.elapsed}초, 글자수: ${c.text.length}자) ===\n${c.text}`
+          )
+          .join("\n\n");
+
+        await sendToProfile(
+          analyzerId,
+          [
+            { role: "system", content: sys },
+            { role: "user", content: userPayload },
+          ],
+          {
+            includePreset: false,
+            maxTokens: 3200,
+            temperature: 0.35,
+            onDelta: (full) => {
+              analysisOut.textContent = full;
+            },
+          }
+        );
+      } catch (err) {
+        analysisOut.textContent = `⚠️ 분석 오류: ${err.message}`;
+      } finally {
+        analyzeBtn.disabled = false;
+      }
+    });
+
+    runBtn.addEventListener("click", async () => {
+      const chosenIds = s.selectedProfileIds.filter((id) => profiles.some((p) => p.id === id));
+      if (chosenIds.length < 2) {
+        toastr.info("비교할 프로필을 2개 이상 선택해 주세요!");
+        return;
+      }
+
+      runBtn.disabled = true;
+      analysisBox.style.display = "none";
+      analysisOut.textContent = "";
+      actionBar.style.display = "none";
+      grid.innerHTML = "";
+
+      const messages = buildComparisonMessages(customInput.value);
+      const chosenProfiles = chosenIds.map((id) => profiles.find((p) => p.id === id));
+      const orderedProfiles = s.blindMode ? shuffleArray(chosenProfiles) : chosenProfiles;
+      isRevealed = !s.blindMode;
+
+      const letters = ["A", "B", "C", "D", "E", "F"];
+      currentCandidates = orderedProfiles.map((p, idx) => {
+        const label = `후보 ${letters[idx] || idx + 1}`;
+        const card = document.createElement("div");
+        card.className = "mcmp_result_card";
+        card.innerHTML = `
+          <div class="mcmp_result_head">
+            <span class="mcmp_label mcmp_cand_title">${escapeHtml(isRevealed ? `${label} · ${p.name}` : label)}</span>
+            <span class="mcmp_badge mcmp_time_badge">생성 중...</span>
+          </div>
+          <div class="mcmp_result_body">⏳ 응답을 기다리고 있어요...</div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:space-between;">
+            <button type="button" class="menu_button mcmp_mini_btn mcmp_cand_tr" disabled>🌐 번역</button>
+            <button type="button" class="menu_button mcmp_mini_btn mcmp_primary_btn mcmp_cand_adopt" disabled>✅ 이 답장 채택</button>
+          </div>
+        `;
+        grid.appendChild(card);
+
+        const cand = {
+          label,
+          profileId: p.id,
+          profileName: p.name,
+          card,
+          text: "",
+          koText: "",
+          showingKo: false,
+          elapsed: "0.0",
+          error: null,
+        };
+
+        card.querySelector(".mcmp_cand_tr").addEventListener("click", () => translateCandidate(cand));
+        card.querySelector(".mcmp_cand_adopt").addEventListener("click", async () => {
+          const validTexts = currentCandidates.filter((c) => c.text && !c.error).map((c) => c.text);
+          const chosenPos = validTexts.indexOf(cand.text);
+          if (chosenPos === -1 || !Array.isArray(chat)) return;
+
+          if (chat.length > 0 && !chat[chat.length - 1]?.is_user) {
+            const lastMsg = chat[chat.length - 1];
+            lastMsg.swipes = validTexts;
+            lastMsg.swipe_id = chosenPos;
+            lastMsg.mes = cand.text;
+          } else {
+            chat.push({
+              name: char?.name || name2 || "Character",
+              is_user: false,
+              is_system: false,
+              send_date: Date.now(),
+              mes: cand.text,
+              swipes: validTexts,
+              swipe_id: chosenPos,
+            });
+          }
+          await saveChatConditional();
+          await reloadCurrentChat();
+          isRevealed = true;
+          updateCardTitles();
+          toastr.success(`${cand.label} (${cand.profileName}) 답장을 채택했어요! 다른 후보들도 스와이프에 같이 담아뒀어요.`);
+        });
+
+        return cand;
+      });
+
+      await Promise.all(
+        currentCandidates.map(async (cand) => {
+          const t0 = performance.now();
+          const bodyEl = cand.card.querySelector(".mcmp_result_body");
+          const badgeEl = cand.card.querySelector(".mcmp_time_badge");
+          const trBtn = cand.card.querySelector(".mcmp_cand_tr");
+          const adoptBtn = cand.card.querySelector(".mcmp_cand_adopt");
+
+          try {
+            const out = await sendToProfile(cand.profileId, messages, {
+              includePreset: true,
+              maxTokens: 3200,
+              onDelta: (partial) => {
+                cand.text = partial;
+                bodyEl.textContent = partial;
+              },
+            });
+            cand.text = out;
+            cand.elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+            bodyEl.textContent = out;
+            badgeEl.textContent = `${cand.elapsed}초 · ${out.length.toLocaleString()}자`;
+            trBtn.disabled = false;
+            adoptBtn.disabled = false;
+          } catch (err) {
+            cand.error = err.message;
+            cand.elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+            badgeEl.textContent = "실패";
+            bodyEl.textContent = `⚠️ 오류: ${err.message}`;
+          }
+        })
+      );
+
+      actionBar.style.display = "flex";
+      updateCardTitles();
+      runBtn.disabled = false;
+    });
+
+    await callGenericPopup(wrapper, POPUP_TYPE.TEXT, "", {
+      wide: true,
+      large: true,
+      allowVerticalScrolling: true,
+      okButton: "닫기",
+    });
+  } finally {
+    isModalOpen = false;
+  }
+}
+
+async function selfUpdateExtension() {
+  const folder = getExtensionFolderName();
+  const btn = document.getElementById("mcmp_update_btn");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch("/api/extensions/update", {
+      method: "POST",
+      headers: getRequestHeaders(),
+      body: JSON.stringify({ extensionName: folder, global: false }),
+    });
+    if (!res.ok) throw new Error(`업데이트 실패 (${res.status})`);
+    const data = await res.json();
+    if (data?.isUpToDate) {
+      toastr.info("이미 최신 버전이에요!");
+    } else {
+      toastr.success("업데이트 완료! 새로고침하면 적용됩니다.");
+    }
+  } catch (err) {
+    toastr.error(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function syncWandMenu() {
+  const s = getSettings();
+  const container = document.getElementById("extensionsMenu");
+  if (!container) return;
+
+  const existing = document.getElementById("mcmp_wand_item");
+  if (!s.showInWandMenu) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+
+  const item = document.createElement("div");
+  item.id = "mcmp_wand_item";
+  item.className = "list-group-item flex-container flexGap5 interactable";
+  item.tabIndex = 0;
+  item.innerHTML = `
+    <div class="fa-solid fa-scale-balanced extensionsMenuExtensionButton"></div>
+    <span>⚖️ 모델 비교기</span>
+  `;
+  item.addEventListener("click", () => {
+    document.getElementById("extensionsMenuButton")?.click();
+    openComparatorModal();
+  });
+  container.appendChild(item);
+}
+
+jQuery(async () => {
+  try {
+    const folder = getExtensionFolderName();
+    const html = await $.get(`/scripts/extensions/third-party/${folder}/settings.html`);
+    $("#extensions_settings2").append(html);
+
+    const s = getSettings();
+    const wandChk = document.getElementById("mcmp_wand");
+    const analyzerSel = document.getElementById("mcmp_analyzer_profile");
+    const openBtn = document.getElementById("mcmp_open_btn");
+    const updateBtn = document.getElementById("mcmp_update_btn");
+
+    if (wandChk) {
+      wandChk.checked = s.showInWandMenu;
+      wandChk.addEventListener("change", () => {
+        s.showInWandMenu = wandChk.checked;
+        saveSettings();
+        syncWandMenu();
+      });
+    }
+
+    populateAnalyzerSelect(analyzerSel);
+    analyzerSel?.addEventListener("change", () => {
+      s.analyzerProfileId = analyzerSel.value;
+      saveSettings();
+    });
+
+    openBtn?.addEventListener("click", openComparatorModal);
+    updateBtn?.addEventListener("click", selfUpdateExtension);
+
+    syncWandMenu();
+    setTimeout(syncWandMenu, 1200);
+  } catch (err) {
+    console.error(`[${MODULE_NAME}] 초기화 오류:`, err);
+  }
+});

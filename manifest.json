@@ -1,0 +1,11 @@
+{
+  "display_name": "⚖️ 모델 비교기",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "zpdl2331-cyber",
+  "version": "1.0.0",
+  "homePage": "https://github.com/zpdl2331-cyber/st-model-comparator"
+}

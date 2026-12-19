@@ -490,6 +490,10 @@ async function openComparatorModal() {
     blindChk.addEventListener("change", () => {
       s.blindMode = blindChk.checked;
       saveSettings();
+      if (!s.blindMode && mcmpState.candidates.length > 0) {
+        mcmpState.isRevealed = true;
+        updateCardTitles();
+      }
     });
 
     const runBtn = wrapper.querySelector("#mcmp_run_btn");
@@ -539,6 +543,19 @@ async function openComparatorModal() {
     revealBtn.addEventListener("click", () => {
       mcmpState.isRevealed = true;
       updateCardTitles();
+      for (const key of ["orig", "tr", "dual"]) {
+        const rState = mcmpState.reports[key];
+        const rUI = liveCompUI?.reports[key];
+        if (rState.text && rUI?.out) {
+          let updated = rState.text;
+          mcmpState.candidates.forEach((c) => {
+            const escLabel = c.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            updated = updated.replace(new RegExp(`\\b${escLabel}(?!\\s*\\()`, "g"), `${c.label} (${c.profileName})`);
+          });
+          rState.text = updated;
+          renderReportHtml(rUI.out, updated);
+        }
+      }
     });
 
     toggleKoBtn.addEventListener("click", () => {
@@ -674,7 +691,11 @@ async function openComparatorModal() {
       }
 
       const analyzerId = resolveAnalyzerProfileId();
-      const labelForPrompt = (c) => (mcmpState.isRevealed ? `${c.label} (${c.profileName})` : c.label);
+      const isBlindActive = !mcmpState.isRevealed;
+      const labelForPrompt = (c) => (isBlindActive ? c.label : c.profileName);
+      const nameRule = isBlindActive
+        ? "모든 후보를 반드시 후보 A, 후보 B... 로만 표기하세요."
+        : `표 헤더와 본문 인용구 모두 반드시 전달된 실제 모델 이름(${valid.map((c) => labelForPrompt(c)).join(", ")}) 그대로 표기하세요. 임의로 '후보 A/B'로 바꾸지 마세요.`;
 
       try {
         if (needTr) {
@@ -713,7 +734,7 @@ async function openComparatorModal() {
         if (mode === "dual") {
           sys = `당신은 AI 롤플레이 문체 전문 비평가입니다. 여러 모델의 [영어 원문]과 [한국어 번역본]을 깊이 있게 비교해, 유저가 모델별 문체·대사 차이를 뼈저리게 체감할 수 있는 밀도 높은 리포트를 작성하세요. (표와 인용구 형식을 깔끔하게 유지하되 내용은 절대 대충 요약하지 말고 구체적으로 쓰세요!)
 
-반드시 아래 구조로 작성하세요:
+반드시 아래 구조로 작성하세요 (${nameRule}):
 ## 📊 한눈에 비교표
 ${headerCols}
 (행: 문체·깔 / 대사 찰짐 / 묘사 밀도 / 감정선 / 번역 후 읽기 맛 / 속도·분량 — 전달된 응답시간(초)과 글자수를 그대로 표기)
@@ -729,7 +750,7 @@ ${headerCols}
         } else if (mode === "tr") {
           sys = `당신은 AI 롤플레이 문체 전문 비평가입니다. 여러 모델의 답장을 유저의 번역 환경으로 번역한 [한국어 번역본]을 기준으로, 한국어 독자 입장에서 읽기 맛·대사·감정선을 깊이 있게 비교해 주세요.
 
-반드시 아래 구조로 작성하세요:
+반드시 아래 구조로 작성하세요 (${nameRule}):
 ## 📊 한눈에 비교표
 ${headerCols}
 (행: 한글 문체·깔 / 대사 자연스러움 / 묘사 가독성 / 감정 전달력 / 속도·분량 — 전달된 응답시간(초)과 글자수를 그대로 표기)
@@ -742,7 +763,7 @@ ${headerCols}
         } else {
           sys = `당신은 AI 롤플레이 문체 전문 비평가입니다. 같은 장면/프롬프트에 대해 여러 모델이 작성한 원문 답장을 깊이 있게 뜯어 비교해 주세요.
 
-반드시 아래 구조로 작성하세요:
+반드시 아래 구조로 작성하세요 (${nameRule}):
 ## 📊 한눈에 비교표
 ${headerCols}
 (행: 문체·깔 / 대사 찰짐 / 묘사 밀도 / 감정선 / 속도·분량 — 전달된 응답시간(초)과 글자수를 그대로 표기)

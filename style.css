@@ -308,3 +308,15 @@
   margin: 5px 0;
   line-height: 1.55;
 }
+
+.popup.mcmp_fullscreen,
+dialog.mcmp_fullscreen {
+  width: 98vw !important;
+  max-width: 98vw !important;
+  height: 94vh !important;
+  max-height: 94vh !important;
+}
+
+.mcmp_fullscreen .mcmp_result_body {
+  max-height: 65vh;
+}

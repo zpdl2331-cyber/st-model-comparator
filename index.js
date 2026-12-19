@@ -455,6 +455,7 @@ async function openComparatorModal() {
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <span style="font-size:12px; opacity:0.85;">분석·번역 모델:</span>
           <select id="mcmp_modal_analyzer" class="text_pole" style="min-width:150px; margin:0;"></select>
+          <button id="mcmp_fullscreen_btn" type="button" class="menu_button mcmp_mini_btn" title="창 크게 보기 / 원래 크기">⛶ 전체화면</button>
         </div>
       </div>
 
@@ -516,6 +517,14 @@ async function openComparatorModal() {
         <div id="mcmp_dual_out" class="mcmp_analysis_out" style="margin-top:8px;"></div>
       </details>
     `;
+
+    const fullscreenBtn = wrapper.querySelector("#mcmp_fullscreen_btn");
+    fullscreenBtn.addEventListener("click", () => {
+      const popupEl = wrapper.closest(".popup, dialog");
+      if (!popupEl) return;
+      const isFull = popupEl.classList.toggle("mcmp_fullscreen");
+      fullscreenBtn.textContent = isFull ? "🗗 원래 크기" : "⛶ 전체화면";
+    });
 
     // Analyzer select sync
     const analyzerSel = wrapper.querySelector("#mcmp_modal_analyzer");

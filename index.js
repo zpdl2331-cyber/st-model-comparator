@@ -381,10 +381,15 @@ async function openComparatorModal() {
 
       <div id="mcmp_results_grid" class="mcmp_grid"></div>
 
-      <div id="mcmp_analysis_box" class="mcmp_box" style="display:none;">
-        <div class="mcmp_label">🔬 소믈리에 뜯어보기 리포트</div>
-        <div id="mcmp_analysis_out" class="mcmp_analysis_out"></div>
-      </div>
+      <details open id="mcmp_orig_box" class="mcmp_box" style="display:none;">
+        <summary class="mcmp_label" style="cursor:pointer;">🔬 원문 뜯어보기 리포트</summary>
+        <div id="mcmp_orig_out" class="mcmp_analysis_out" style="margin-top:8px;"></div>
+      </details>
+
+      <details open id="mcmp_tr_box" class="mcmp_box" style="display:none;">
+        <summary class="mcmp_label" style="cursor:pointer;">💎 번역 뜯어보기 리포트</summary>
+        <div id="mcmp_tr_out" class="mcmp_analysis_out" style="margin-top:8px;"></div>
+      </details>
     `;
 
     // Analyzer select sync
@@ -435,8 +440,10 @@ async function openComparatorModal() {
     const analyzeBtn = wrapper.querySelector("#mcmp_analyze_btn");
     const trAnalyzeBtn = wrapper.querySelector("#mcmp_tr_analyze_btn");
     const grid = wrapper.querySelector("#mcmp_results_grid");
-    const analysisBox = wrapper.querySelector("#mcmp_analysis_box");
-    const analysisOut = wrapper.querySelector("#mcmp_analysis_out");
+    const origBox = wrapper.querySelector("#mcmp_orig_box");
+    const origOut = wrapper.querySelector("#mcmp_orig_out");
+    const trBox = wrapper.querySelector("#mcmp_tr_box");
+    const trOut = wrapper.querySelector("#mcmp_tr_out");
 
     let currentCandidates = [];
     let isRevealed = false;
@@ -482,15 +489,19 @@ async function openComparatorModal() {
         return;
       }
 
-      analyzeBtn.disabled = true;
-      trAnalyzeBtn.disabled = true;
-      analysisBox.style.display = "flex";
+      const targetBtn = withTranslation ? trAnalyzeBtn : analyzeBtn;
+      const targetBox = withTranslation ? trBox : origBox;
+      const targetOut = withTranslation ? trOut : origOut;
+
+      targetBtn.disabled = true;
+      targetBox.style.display = "block";
+      targetBox.open = true;
       const analyzerId = resolveAnalyzerProfileId();
       const labelForPrompt = (c) => (isRevealed ? `${c.label} (${c.profileName})` : c.label);
 
       try {
         if (withTranslation) {
-          analysisOut.innerHTML = "💎 현재 번역 환경으로 각 후보를 한국어로 번역하고 있어요...";
+          targetOut.innerHTML = "💎 현재 번역 환경으로 각 후보를 한국어로 번역하고 있어요...";
           await Promise.all(
             valid.map(async (c) => {
               if (!c.koText) {
@@ -503,7 +514,7 @@ async function openComparatorModal() {
           syncCardBodies();
         }
 
-        analysisOut.innerHTML = withTranslation
+        targetOut.innerHTML = withTranslation
           ? "🔬 원문 문체 + 번역본 한글 맛까지 2중 비교 리포트를 작성하고 있어요..."
           : "🔬 원문 대사·문체·표현을 뜯어서 비교 리포트를 작성하고 있어요...";
 
@@ -559,15 +570,14 @@ async function openComparatorModal() {
             maxTokens: 3800,
             temperature: 0.35,
             onDelta: (full) => {
-              renderReportHtml(analysisOut, full);
+              renderReportHtml(targetOut, full);
             },
           }
         );
       } catch (err) {
-        analysisOut.textContent = `⚠️ 분석 오류: ${err.message}`;
+        targetOut.textContent = `⚠️ 분석 오류: ${err.message}`;
       } finally {
-        analyzeBtn.disabled = false;
-        trAnalyzeBtn.disabled = false;
+        targetBtn.disabled = false;
       }
     };
 
@@ -582,8 +592,10 @@ async function openComparatorModal() {
       }
 
       runBtn.disabled = true;
-      analysisBox.style.display = "none";
-      analysisOut.innerHTML = "";
+      origBox.style.display = "none";
+      origOut.innerHTML = "";
+      trBox.style.display = "none";
+      trOut.innerHTML = "";
       actionBar.style.display = "none";
       toggleKoBtn.style.display = "none";
       showingTranslatedCards = false;
@@ -713,7 +725,8 @@ async function selfUpdateExtension() {
     if (data?.isUpToDate) {
       toastr.info("이미 최신 버전이에요!");
     } else {
-      toastr.success("업데이트 완료! 새로고침하면 적용됩니다.");
+      toastr.success("업데이트 완료! 잠시 후 새로고침합니다.");
+      setTimeout(() => location.reload(), 900);
     }
   } catch (err) {
     toastr.error(err.message);

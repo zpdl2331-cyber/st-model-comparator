@@ -25,20 +25,53 @@ const DEFAULT_SETTINGS = {
   autoReportMode: "none",
 };
 
+const STORAGE_KEY = "mcmp_saved_v1";
 let isModalOpen = false;
 let liveCompUI = null;
+
+function loadSavedComp() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+const initialSaved = loadSavedComp();
 const mcmpState = {
-  candidates: [],
-  isRevealed: false,
-  showingTranslatedCards: false,
+  candidates: Array.isArray(initialSaved?.candidates) ? initialSaved.candidates : [],
+  isRevealed: Boolean(initialSaved?.isRevealed),
+  showingTranslatedCards: Boolean(initialSaved?.showingTranslatedCards),
   runningGen: false,
-  customPrompt: "",
+  customPrompt: initialSaved?.customPrompt || "",
   reports: {
-    orig: { text: "", running: false },
-    tr: { text: "", running: false },
-    dual: { text: "", running: false },
+    orig: { text: initialSaved?.reports?.orig?.text || "", running: false },
+    tr: { text: initialSaved?.reports?.tr?.text || "", running: false },
+    dual: { text: initialSaved?.reports?.dual?.text || "", running: false },
   },
 };
+
+function saveCompState() {
+  try {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        candidates: mcmpState.candidates,
+        isRevealed: mcmpState.isRevealed,
+        showingTranslatedCards: mcmpState.showingTranslatedCards,
+        customPrompt: mcmpState.customPrompt,
+        reports: {
+          orig: { text: mcmpState.reports.orig.text || "" },
+          tr: { text: mcmpState.reports.tr.text || "" },
+          dual: { text: mcmpState.reports.dual.text || "" },
+        },
+      })
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
 
 function playDoneChime() {
   try {
@@ -438,23 +471,33 @@ async function openComparatorModal() {
         <button id="mcmp_analyze_btn" type="button" class="menu_button mcmp_primary_btn">🔬 원문만 비교</button>
         <button id="mcmp_tr_only_btn" type="button" class="menu_button mcmp_primary_btn">💎 번역만 비교</button>
         <button id="mcmp_dual_btn" type="button" class="menu_button mcmp_primary_btn">⚖️ 원문+번역 둘 다</button>
+        <button id="mcmp_clear_all_btn" type="button" class="menu_button" title="저장된 비교 결과와 리포트 모두 비우기">🗑️ 비우기</button>
       </div>
       <div id="mcmp_report_hint" style="display:none; font-size:11.5px; opacity:0.8;">※ 각 리포트는 아래에 따로 쌓이므로, 읽는 도중에 다른 비교를 눌러도 사라지지 않아요.</div>
 
       <div id="mcmp_results_grid" class="mcmp_grid"></div>
 
       <details open id="mcmp_orig_box" class="mcmp_box" style="display:none;">
-        <summary class="mcmp_label" style="cursor:pointer;">🔬 원문 비교 리포트</summary>
+        <summary class="mcmp_label" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between;">
+          <span>🔬 원문 비교 리포트</span>
+          <button type="button" class="menu_button mcmp_mini_btn mcmp_del_report_btn" data-rkey="orig" title="이 리포트 삭제">🗑️</button>
+        </summary>
         <div id="mcmp_orig_out" class="mcmp_analysis_out" style="margin-top:8px;"></div>
       </details>
 
       <details open id="mcmp_tr_box" class="mcmp_box" style="display:none;">
-        <summary class="mcmp_label" style="cursor:pointer;">💎 번역만 비교 리포트</summary>
+        <summary class="mcmp_label" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between;">
+          <span>💎 번역만 비교 리포트</span>
+          <button type="button" class="menu_button mcmp_mini_btn mcmp_del_report_btn" data-rkey="tr" title="이 리포트 삭제">🗑️</button>
+        </summary>
         <div id="mcmp_tr_out" class="mcmp_analysis_out" style="margin-top:8px;"></div>
       </details>
 
       <details open id="mcmp_dual_box" class="mcmp_box" style="display:none;">
-        <summary class="mcmp_label" style="cursor:pointer;">⚖️ 원문+번역 2중 리포트</summary>
+        <summary class="mcmp_label" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between;">
+          <span>⚖️ 원문+번역 2중 리포트</span>
+          <button type="button" class="menu_button mcmp_mini_btn mcmp_del_report_btn" data-rkey="dual" title="이 리포트 삭제">🗑️</button>
+        </summary>
         <div id="mcmp_dual_out" class="mcmp_analysis_out" style="margin-top:8px;"></div>
       </details>
     `;
@@ -570,11 +613,13 @@ async function openComparatorModal() {
           renderReportHtml(rUI.out, updated);
         }
       }
+      saveCompState();
     });
 
     toggleKoBtn.addEventListener("click", () => {
       mcmpState.showingTranslatedCards = !mcmpState.showingTranslatedCards;
       syncCardBodies();
+      saveCompState();
     });
 
     const createCardElement = (cand, idx) => {
@@ -596,13 +641,29 @@ async function openComparatorModal() {
       card.innerHTML = `
         <div class="mcmp_result_head">
           <span class="mcmp_label mcmp_cand_title">${escapeHtml(mcmpState.isRevealed ? `${cand.label} · ${cand.profileName}` : cand.label)}</span>
-          <span class="mcmp_badge mcmp_time_badge">${escapeHtml(badgeText)}</span>
+          <div style="display:flex; align-items:center; gap:5px;">
+            <span class="mcmp_badge mcmp_time_badge">${escapeHtml(badgeText)}</span>
+            <button type="button" class="menu_button mcmp_mini_btn mcmp_cand_del" title="이 후보 카드 삭제">✕</button>
+          </div>
         </div>
         <div class="mcmp_result_body">${escapeHtml(bodyText)}</div>
         <div style="display:flex; justify-content:flex-end;">
           <button type="button" class="menu_button mcmp_mini_btn mcmp_primary_btn mcmp_cand_adopt" ${cand.done && !cand.error ? "" : "disabled"}>✅ 이 답장 채택</button>
         </div>
       `;
+
+      card.querySelector(".mcmp_cand_del").addEventListener("click", () => {
+        const curIdx = mcmpState.candidates.indexOf(cand);
+        if (curIdx !== -1) {
+          mcmpState.candidates.splice(curIdx, 1);
+          saveCompState();
+          card.remove();
+          if (mcmpState.candidates.length === 0) {
+            actionBar.style.display = "none";
+            reportHint.style.display = "none";
+          }
+        }
+      });
 
       card.querySelector(".mcmp_cand_adopt").addEventListener("click", async () => {
         const validTexts = mcmpState.candidates.filter((c) => c.text && !c.error).map((c) => c.text);
@@ -650,9 +711,44 @@ async function openComparatorModal() {
       },
     };
 
+    wrapper.querySelectorAll(".mcmp_del_report_btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const key = btn.dataset.rkey;
+        if (!key || !mcmpState.reports[key]) return;
+        mcmpState.reports[key].text = "";
+        saveCompState();
+        liveCompUI.reports[key].box.style.display = "none";
+        liveCompUI.reports[key].out.innerHTML = "";
+      });
+    });
+
+    wrapper.querySelector("#mcmp_clear_all_btn").addEventListener("click", () => {
+      mcmpState.candidates = [];
+      mcmpState.showingTranslatedCards = false;
+      mcmpState.reports = {
+        orig: { text: "", running: false },
+        tr: { text: "", running: false },
+        dual: { text: "", running: false },
+      };
+      saveCompState();
+      grid.innerHTML = "";
+      liveCompUI.cards = [];
+      actionBar.style.display = "none";
+      reportHint.style.display = "none";
+      toggleKoBtn.style.display = "none";
+      for (const k of ["orig", "tr", "dual"]) {
+        liveCompUI.reports[k].box.style.display = "none";
+        liveCompUI.reports[k].out.innerHTML = "";
+      }
+      toastr.info("저장된 비교 결과를 모두 비웠어요!");
+    });
+
     if (mcmpState.customPrompt) customInput.value = mcmpState.customPrompt;
     customInput.addEventListener("input", () => {
       mcmpState.customPrompt = customInput.value;
+      saveCompState();
     });
 
     if (mcmpState.candidates.length > 0) {
@@ -826,6 +922,7 @@ ${headerCols}
           }
         );
         rState.text = finalReport;
+        saveCompState();
         const labelMap = { orig: "원문 비교 리포트", tr: "번역 비교 리포트", dual: "원문+번역 리포트" };
         notifyCompDone(labelMap[mode]);
       } catch (err) {
@@ -933,6 +1030,7 @@ ${headerCols}
       );
 
       mcmpState.runningGen = false;
+      saveCompState();
       if (liveCompUI) {
         liveCompUI.actionBar.style.display = "flex";
         liveCompUI.reportHint.style.display = "block";

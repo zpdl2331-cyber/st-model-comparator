@@ -464,7 +464,7 @@ async function openComparatorModal() {
             <button id="mcmp_run_btn" type="button" class="menu_button mcmp_primary_btn">⚖️ 동시 비교 시작</button>
           </div>
         </div>
-        <div style="font-size:11.5px; opacity:0.8;">⏳ 돌리는 중에 팝업을 닫고 채팅하셔도 뒤에서 계속 진행돼요! 완료되면 알림음과 함께 토스트를 띄워드릴게요.</div>
+        <div style="font-size:11.5px; opacity:0.8;">⏳ 돌리는 중에 팝업을 닫고 채팅하셔도 뒤에서 계속 진행돼요! 완료되면 알림음+토스트를 띄워드리고, 결과는 비우기 전까지 자동 저장됩니다.</div>
       </div>
 
       <div id="mcmp_action_bar" class="mcmp_action_bar">

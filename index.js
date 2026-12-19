@@ -221,7 +221,7 @@ function extractCompleteText(res) {
   );
 }
 
-async function sendToProfile(profileId, messages, { includePreset = false, maxTokens = 2400, temperature, onDelta } = {}) {
+async function sendToProfile(profileId, messages, { includePreset = false, maxTokens = 2400, temperature, onDelta, signal } = {}) {
   const ctx = getContext();
   const svc = ctx?.ConnectionManagerRequestService;
   if (!svc || typeof svc.sendRequest !== "function") {
@@ -235,17 +235,23 @@ async function sendToProfile(profileId, messages, { includePreset = false, maxTo
         profileId,
         messages,
         maxTokens,
-        { stream: true, extractData: true, includePreset, includeInstruct: includePreset },
+        { stream: true, signal, extractData: true, includePreset, includeInstruct: includePreset },
         { ...override, stream: true }
       );
       if (streamRes && typeof streamRes[Symbol.asyncIterator] === "function") {
         let full = "";
         for await (const chunk of streamRes) {
+          if (signal?.aborted) break;
           const delta = extractStreamDelta(chunk);
           if (delta) {
             full += delta;
             onDelta(full);
           }
+        }
+        if (signal?.aborted) {
+          const e = new Error("Aborted");
+          e.name = "AbortError";
+          throw e;
         }
         if (full.trim()) return full.trim();
       } else {
@@ -256,15 +262,22 @@ async function sendToProfile(profileId, messages, { includePreset = false, maxTo
         }
       }
     } catch (err) {
+      if (signal?.aborted || err?.name === "AbortError") throw err;
       console.warn(`[${MODULE_NAME}] 스트리밍 실패, 일반 요청으로 전환:`, err);
     }
+  }
+
+  if (signal?.aborted) {
+    const e = new Error("Aborted");
+    e.name = "AbortError";
+    throw e;
   }
 
   const res = await svc.sendRequest(
     profileId,
     messages,
     maxTokens,
-    { stream: false, extractData: true, includePreset, includeInstruct: includePreset },
+    { stream: false, signal, extractData: true, includePreset, includeInstruct: includePreset },
     { ...override, stream: false }
   );
   const text = extractCompleteText(res).trim();
@@ -337,7 +350,7 @@ function renderReportHtml(el, mdText) {
   }
 }
 
-async function translateWithActiveEnv(text, fallbackProfileId) {
+async function translateWithActiveEnv(text, fallbackProfileId, signal) {
   const b = extension_settings?.glm_fast_translator;
   const profiles = getProfileOptions();
   const useBeignet = Boolean(b && b.enabled !== false);
@@ -390,7 +403,7 @@ async function translateWithActiveEnv(text, fallbackProfileId) {
       { role: "system", content: sys },
       { role: "user", content: text },
     ],
-    { includePreset: false, maxTokens: 10240, temperature: 0.2 }
+    { includePreset: false, maxTokens: 10240, temperature: 0.2, signal }
   );
 }
 
@@ -786,9 +799,15 @@ async function openComparatorModal() {
         updateCardTitles();
         syncCardBodies();
       } else {
-        runBtn.disabled = true;
+        runBtn.textContent = "⏹️ 중지";
       }
     }
+
+    const reportLabels = {
+      orig: "🔬 원문만 비교",
+      tr: "💎 번역만 비교",
+      dual: "⚖️ 원문+번역 둘 다",
+    };
 
     for (const key of ["orig", "tr", "dual"]) {
       const rState = mcmpState.reports[key];
@@ -797,25 +816,32 @@ async function openComparatorModal() {
         rUI.box.style.display = "block";
         rUI.box.open = true;
         if (rState.text) renderReportHtml(rUI.out, rState.text);
-        if (rState.running) rUI.btn.disabled = true;
+        if (rState.running) rUI.btn.textContent = "⏹️ 중지";
       }
     }
 
     // mode: "orig" | "tr" | "dual"
     const runAnalysisReport = async (mode) => {
+      const rState = mcmpState.reports[mode];
+      if (rState.running) {
+        rState.abort?.abort();
+        return;
+      }
+
       const valid = mcmpState.candidates.filter((c) => c.text && !c.error);
       if (valid.length < 2) {
         toastr.info("비교 분석할 정상 응답이 최소 2개 필요해요.");
         return;
       }
 
-      const rState = mcmpState.reports[mode];
+      const ac = new AbortController();
+      rState.abort = ac;
       const needTr = mode === "tr" || mode === "dual";
       rState.running = true;
       rState.text = "";
 
       if (liveCompUI?.reports[mode]) {
-        liveCompUI.reports[mode].btn.disabled = true;
+        liveCompUI.reports[mode].btn.textContent = "⏹️ 중지";
         liveCompUI.reports[mode].box.style.display = "block";
         liveCompUI.reports[mode].box.open = true;
       }
@@ -836,7 +862,7 @@ async function openComparatorModal() {
           await Promise.all(
             valid.map(async (c) => {
               if (!c.koText) {
-                c.koText = await translateWithActiveEnv(c.text, analyzerId);
+                c.koText = await translateWithActiveEnv(c.text, analyzerId, ac.signal);
               }
             })
           );
@@ -933,6 +959,7 @@ ${headerCols}
             includePreset: false,
             maxTokens: 12288,
             temperature: 0.35,
+            signal: ac.signal,
             onDelta: (full) => {
               rState.text = full;
               if (liveCompUI?.reports[mode]) {
@@ -946,14 +973,15 @@ ${headerCols}
         const labelMap = { orig: "원문 비교 리포트", tr: "번역 비교 리포트", dual: "원문+번역 리포트" };
         notifyCompDone(labelMap[mode]);
       } catch (err) {
-        rState.text = `⚠️ 분석 오류: ${err.message}`;
+        rState.text = err?.name === "AbortError" ? "⏹️ 리포트 작성이 취소되었습니다." : `⚠️ 분석 오류: ${err.message}`;
         if (liveCompUI?.reports[mode]) {
           liveCompUI.reports[mode].out.textContent = rState.text;
         }
       } finally {
         rState.running = false;
+        rState.abort = null;
         if (liveCompUI?.reports[mode]) {
-          liveCompUI.reports[mode].btn.disabled = false;
+          liveCompUI.reports[mode].btn.textContent = reportLabels[mode];
         }
       }
     };
@@ -963,12 +991,19 @@ ${headerCols}
     dualBtn.addEventListener("click", () => runAnalysisReport("dual"));
 
     runBtn.addEventListener("click", async () => {
+      if (mcmpState.runningGen) {
+        mcmpState.genAbort?.abort();
+        return;
+      }
+
       const chosenIds = s.selectedProfileIds.filter((id) => profiles.some((p) => p.id === id));
       if (chosenIds.length < 2) {
         toastr.info("비교할 프로필을 2개 이상 선택해 주세요!");
         return;
       }
 
+      const ac = new AbortController();
+      mcmpState.genAbort = ac;
       mcmpState.runningGen = true;
       mcmpState.showingTranslatedCards = false;
       mcmpState.reports = {
@@ -977,7 +1012,7 @@ ${headerCols}
         dual: { text: "", running: false },
       };
 
-      runBtn.disabled = true;
+      runBtn.textContent = "⏹️ 중지";
       origBox.style.display = "none";
       origOut.innerHTML = "";
       trBox.style.display = "none";
@@ -1021,6 +1056,7 @@ ${headerCols}
             const out = await sendToProfile(cand.profileId, messages, {
               includePreset: true,
               maxTokens: 8192,
+              signal: ac.signal,
               onDelta: (partial) => {
                 cand.text = partial;
                 const card = liveCompUI?.cards[idx];
@@ -1038,26 +1074,30 @@ ${headerCols}
               card.querySelector(".mcmp_cand_adopt").disabled = false;
             }
           } catch (err) {
-            cand.error = err.message;
+            const isAbort = err?.name === "AbortError" || ac.signal.aborted;
+            cand.error = isAbort ? "취소됨" : err.message;
             cand.elapsed = ((performance.now() - t0) / 1000).toFixed(1);
             cand.done = true;
             const card = liveCompUI?.cards[idx];
             if (card) {
-              card.querySelector(".mcmp_time_badge").textContent = "실패";
-              card.querySelector(".mcmp_result_body").textContent = `⚠️ 오류: ${err.message}`;
+              card.querySelector(".mcmp_time_badge").textContent = isAbort ? "취소됨" : "실패";
+              card.querySelector(".mcmp_result_body").textContent = isAbort ? "⏹️ 취소되었습니다." : `⚠️ 오류: ${err.message}`;
             }
           }
         })
       );
 
       mcmpState.runningGen = false;
+      mcmpState.genAbort = null;
       saveCompState();
       if (liveCompUI) {
         liveCompUI.actionBar.style.display = "flex";
         liveCompUI.reportHint.style.display = "block";
         liveCompUI.updateCardTitles();
-        liveCompUI.runBtn.disabled = false;
+        liveCompUI.runBtn.textContent = "⚖️ 동시 비교 시작";
       }
+
+      if (ac.signal.aborted) return;
 
       const validCount = mcmpState.candidates.filter((c) => c.text && !c.error).length;
       if (s.autoReportMode && s.autoReportMode !== "none" && validCount >= 2) {
@@ -1120,8 +1160,8 @@ function syncWandMenu() {
   item.className = "list-group-item flex-container flexGap5 interactable";
   item.tabIndex = 0;
   item.innerHTML = `
-    <div class="fa-solid fa-scale-balanced extensionsMenuExtensionButton"></div>
-    <span>⚖️ 모델 비교기</span>
+    <div class="extensionsMenuExtensionButton" style="width:1.25em; text-align:center;">⚖️</div>
+    <span>모델 비교기</span>
   `;
   item.addEventListener("click", () => {
     document.getElementById("extensionsMenuButton")?.click();

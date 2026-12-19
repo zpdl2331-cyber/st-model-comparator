@@ -21,7 +21,8 @@ const DEFAULT_SETTINGS = {
   showInWandMenu: true,
   analyzerProfileId: "",
   selectedProfileIds: [],
-  blindMode: true,
+  blindMode: false,
+  autoReportMode: "none",
 };
 
 let isModalOpen = false;
@@ -416,8 +417,14 @@ async function openComparatorModal() {
         <div class="mcmp_controls">
           <label class="mcmp_row" style="gap:8px;">
             <input id="mcmp_blind_chk" type="checkbox" class="mcmp_switch" ${s.blindMode ? "checked" : ""} />
-            <span class="mcmp_label">🙈 블라인드 모드 (이름 가리고 비교)</span>
+            <span class="mcmp_label">🙈 블라인드 모드</span>
           </label>
+          <select id="mcmp_auto_report" class="text_pole" style="flex:1 1 170px; max-width:250px; margin:0;">
+            <option value="none" ${s.autoReportMode === "none" ? "selected" : ""}>자동 리포트: 안 함 (답장만)</option>
+            <option value="orig" ${s.autoReportMode === "orig" ? "selected" : ""}>자동 리포트: 🔬 원문만</option>
+            <option value="tr" ${s.autoReportMode === "tr" ? "selected" : ""}>자동 리포트: 💎 번역만</option>
+            <option value="dual" ${s.autoReportMode === "dual" ? "selected" : ""}>자동 리포트: ⚖️ 원문+번역 둘 다</option>
+          </select>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button id="mcmp_run_btn" type="button" class="menu_button mcmp_primary_btn">⚖️ 동시 비교 시작</button>
           </div>
@@ -485,6 +492,13 @@ async function openComparatorModal() {
       }
     };
     renderChips();
+
+    const autoReportSel = wrapper.querySelector("#mcmp_auto_report");
+    autoReportSel.value = s.autoReportMode || "none";
+    autoReportSel.addEventListener("change", () => {
+      s.autoReportMode = autoReportSel.value;
+      saveSettings();
+    });
 
     const blindChk = wrapper.querySelector("#mcmp_blind_chk");
     blindChk.addEventListener("change", () => {
@@ -920,7 +934,13 @@ ${headerCols}
         liveCompUI.updateCardTitles();
         liveCompUI.runBtn.disabled = false;
       }
-      notifyCompDone("모델 동시 비교");
+
+      const validCount = mcmpState.candidates.filter((c) => c.text && !c.error).length;
+      if (s.autoReportMode && s.autoReportMode !== "none" && validCount >= 2) {
+        await runAnalysisReport(s.autoReportMode);
+      } else {
+        notifyCompDone("모델 동시 비교");
+      }
     });
 
     await callGenericPopup(wrapper, POPUP_TYPE.TEXT, "", {

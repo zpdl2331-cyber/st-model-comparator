@@ -452,10 +452,10 @@ async function openComparatorModal() {
           <div class="mcmp_title">⚖️ 모델 비교기</div>
           <div style="font-size:12px; opacity:0.8;">${escapeHtml(targetLabel)}</div>
         </div>
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <span style="font-size:12px; opacity:0.85;">분석·번역 모델:</span>
-          <select id="mcmp_modal_analyzer" class="text_pole" style="min-width:150px; margin:0;"></select>
-          <button id="mcmp_fullscreen_btn" type="button" class="menu_button mcmp_mini_btn" title="창 크게 보기 / 원래 크기">⛶ 전체화면</button>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; width:100%;">
+          <span style="font-size:12px; opacity:0.85;">분석·번역:</span>
+          <select id="mcmp_modal_analyzer" class="text_pole" style="flex:1 1 130px; min-width:0; margin:0;"></select>
+          <button id="mcmp_fullscreen_btn" type="button" class="menu_button mcmp_mini_btn mcmp_primary_btn" title="창 크게 보기 / 원래 크기">⛶ 크게 보기</button>
         </div>
       </div>
 
@@ -523,7 +523,7 @@ async function openComparatorModal() {
       const popupEl = wrapper.closest(".popup, dialog");
       if (!popupEl) return;
       const isFull = popupEl.classList.toggle("mcmp_fullscreen");
-      fullscreenBtn.textContent = isFull ? "🗗 원래 크기" : "⛶ 전체화면";
+      fullscreenBtn.textContent = isFull ? "🗗 원래 크기" : "⛶ 크게 보기";
     });
 
     // Analyzer select sync

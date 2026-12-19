@@ -11,6 +11,7 @@ import {
   getRequestHeaders,
   saveChatConditional,
   reloadCurrentChat,
+  messageFormatting,
 } from "../../../../script.js";
 import { power_user } from "../../../power-user.js";
 
@@ -237,6 +238,74 @@ function buildComparisonMessages(customPromptText = "") {
   return messages;
 }
 
+function renderReportHtml(el, mdText) {
+  if (!el) return;
+  try {
+    let html = typeof messageFormatting === "function" ? messageFormatting(mdText, "", false, false, null) : escapeHtml(mdText);
+    html = html.replace(/<table([\s\S]*?)<\/table>/gi, '<div class="mcmp_table_wrap"><table$1</table></div>');
+    el.innerHTML = html;
+  } catch {
+    el.textContent = mdText;
+  }
+}
+
+async function translateWithActiveEnv(text, fallbackProfileId) {
+  const b = extension_settings?.glm_fast_translator;
+  const profiles = getProfileOptions();
+  const useBeignet = Boolean(b && b.enabled !== false);
+  const trProfileId =
+    useBeignet && b.profileId && profiles.some((p) => p.id === b.profileId)
+      ? b.profileId
+      : fallbackProfileId;
+
+  let sys =
+    "You are an expert literary translator translating English roleplay text into natural, vivid Korean prose and colloquial dialogue. Output ONLY the Korean translation.";
+
+  if (useBeignet) {
+    if (b.useCustomPrompt && b.customPrompt?.trim()) {
+      sys = b.customPrompt.trim();
+    } else {
+      const rules = [
+        "You are an expert Korean literary translator for character roleplay. Translate into natural, immersive Korean novel prose and natural spoken dialogue. Output ONLY the translated text.",
+      ];
+      if (b.glmFilter) {
+        rules.push("Avoid stiff literal translationese, overly cheesy/purple metaphors, and remove em-dashes (—) in Korean narration.");
+      }
+      if (b.compressNarration) {
+        rules.push("Tighten overly repetitive narration by ~20% while keeping all actions and emotions.");
+      }
+      if (b.glossary?.trim()) {
+        rules.push(`Glossary:\n${b.glossary.trim()}`);
+      }
+      if (b.forbiddenWords?.trim()) {
+        rules.push(`Avoid these words: ${b.forbiddenWords.trim()}`);
+      }
+      if (b.customRule?.trim()) {
+        rules.push(`Additional style rule: ${b.customRule.trim()}`);
+      }
+      if (b.bilingualDialogue) {
+        const openB = b.bilingualBracket === "round" ? "(" : "[";
+        const closeB = b.bilingualBracket === "round" ? ")" : "]";
+        rules.push(
+          b.bilingualOrder === "ko_first"
+            ? `For quoted dialogue ("..."), output Korean first followed by English inside ${openB}...${closeB}.`
+            : `For quoted dialogue ("..."), output English first followed by Korean inside ${openB}...${closeB}.`
+        );
+      }
+      sys = rules.join("\n");
+    }
+  }
+
+  return sendToProfile(
+    trProfileId,
+    [
+      { role: "system", content: sys },
+      { role: "user", content: text },
+    ],
+    { includePreset: false, maxTokens: 6144, temperature: 0.2 }
+  );
+}
+
 function escapeHtml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -303,12 +372,11 @@ async function openComparatorModal() {
         </div>
       </div>
 
-      <div id="mcmp_action_bar" style="display:none; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
-        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button id="mcmp_reveal_btn" type="button" class="menu_button">👀 모델 이름 공개</button>
-          <button id="mcmp_tr_all_btn" type="button" class="menu_button">🌐 전부 한국어 번역</button>
-        </div>
-        <button id="mcmp_analyze_btn" type="button" class="menu_button mcmp_primary_btn">🔬 대사·문체·표현 뜯어비교</button>
+      <div id="mcmp_action_bar" class="mcmp_action_bar">
+        <button id="mcmp_reveal_btn" type="button" class="menu_button">👀 모델 이름 공개</button>
+        <button id="mcmp_toggle_ko_btn" type="button" class="menu_button" style="display:none;">🔤 원문/번역 전환</button>
+        <button id="mcmp_analyze_btn" type="button" class="menu_button mcmp_primary_btn">🔬 원문 비교</button>
+        <button id="mcmp_tr_analyze_btn" type="button" class="menu_button mcmp_primary_btn">💎 번역 비교</button>
       </div>
 
       <div id="mcmp_results_grid" class="mcmp_grid"></div>
@@ -363,17 +431,19 @@ async function openComparatorModal() {
     const customInput = wrapper.querySelector("#mcmp_custom_prompt");
     const actionBar = wrapper.querySelector("#mcmp_action_bar");
     const revealBtn = wrapper.querySelector("#mcmp_reveal_btn");
-    const trAllBtn = wrapper.querySelector("#mcmp_tr_all_btn");
+    const toggleKoBtn = wrapper.querySelector("#mcmp_toggle_ko_btn");
     const analyzeBtn = wrapper.querySelector("#mcmp_analyze_btn");
+    const trAnalyzeBtn = wrapper.querySelector("#mcmp_tr_analyze_btn");
     const grid = wrapper.querySelector("#mcmp_results_grid");
     const analysisBox = wrapper.querySelector("#mcmp_analysis_box");
     const analysisOut = wrapper.querySelector("#mcmp_analysis_out");
 
     let currentCandidates = [];
     let isRevealed = false;
+    let showingTranslatedCards = false;
 
     const updateCardTitles = () => {
-      currentCandidates.forEach((cand, idx) => {
+      currentCandidates.forEach((cand) => {
         const titleEl = cand.card.querySelector(".mcmp_cand_title");
         if (titleEl) {
           titleEl.textContent = isRevealed
@@ -384,86 +454,98 @@ async function openComparatorModal() {
       revealBtn.style.display = isRevealed ? "none" : "inline-flex";
     };
 
+    const syncCardBodies = () => {
+      currentCandidates.forEach((cand) => {
+        if (!cand.text || cand.error) return;
+        const bodyEl = cand.card.querySelector(".mcmp_result_body");
+        if (bodyEl) {
+          bodyEl.textContent = showingTranslatedCards && cand.koText ? cand.koText : cand.text;
+        }
+      });
+      toggleKoBtn.textContent = showingTranslatedCards ? "🔤 원문 보기" : "💎 번역본 보기";
+    };
+
     revealBtn.addEventListener("click", () => {
       isRevealed = true;
       updateCardTitles();
     });
 
-    const translateCandidate = async (cand) => {
-      if (!cand.text || cand.error) return;
-      const bodyEl = cand.card.querySelector(".mcmp_result_body");
-      const trBtn = cand.card.querySelector(".mcmp_cand_tr");
-      if (cand.showingKo && cand.koText) {
-        bodyEl.textContent = cand.text;
-        cand.showingKo = false;
-        trBtn.textContent = "🌐 번역";
-        return;
-      }
-      if (cand.koText) {
-        bodyEl.textContent = cand.koText;
-        cand.showingKo = true;
-        trBtn.textContent = "🔤 원문";
-        return;
-      }
-      trBtn.disabled = true;
-      trBtn.textContent = "번역 중...";
-      try {
-        const analyzerId = resolveAnalyzerProfileId();
-        const ko = await sendToProfile(
-          analyzerId,
-          [
-            {
-              role: "system",
-              content:
-                "Translate the following roleplay response into natural Korean literary prose. Output ONLY the Korean translation.",
-            },
-            { role: "user", content: cand.text },
-          ],
-          { includePreset: false, maxTokens: 4096, temperature: 0.2 }
-        );
-        cand.koText = ko;
-        cand.showingKo = true;
-        bodyEl.textContent = ko;
-        trBtn.textContent = "🔤 원문";
-      } catch (err) {
-        toastr.error(`번역 실패: ${err.message}`);
-        trBtn.textContent = "🌐 번역";
-      } finally {
-        trBtn.disabled = false;
-      }
-    };
-
-    trAllBtn.addEventListener("click", async () => {
-      trAllBtn.disabled = true;
-      await Promise.all(currentCandidates.map((c) => translateCandidate(c)));
-      trAllBtn.disabled = false;
+    toggleKoBtn.addEventListener("click", () => {
+      showingTranslatedCards = !showingTranslatedCards;
+      syncCardBodies();
     });
 
-    analyzeBtn.addEventListener("click", async () => {
+    const runAnalysisReport = async (withTranslation) => {
       const valid = currentCandidates.filter((c) => c.text && !c.error);
       if (valid.length < 2) {
         toastr.info("비교 분석할 정상 응답이 최소 2개 필요해요.");
         return;
       }
+
       analyzeBtn.disabled = true;
+      trAnalyzeBtn.disabled = true;
       analysisBox.style.display = "flex";
-      analysisOut.textContent = "🔬 대사·문체·표현을 하나하나 뜯어서 비교하고 있어요...";
+      const analyzerId = resolveAnalyzerProfileId();
+      const labelForPrompt = (c) => (isRevealed ? `${c.label} (${c.profileName})` : c.label);
 
       try {
-        const analyzerId = resolveAnalyzerProfileId();
-        const labelForPrompt = (c) => (isRevealed ? `${c.label} (${c.profileName})` : c.label);
-        const sys = `당신은 AI 롤플레이 문체 전문 비평가입니다. 같은 장면/프롬프트에 대해 여러 모델이 작성한 답장들을 받아서, 한국 유저가 한눈에 차이를 체감할 수 있도록 아주 구체적이고 찰지게 비교 분석해 주세요.
+        if (withTranslation) {
+          analysisOut.innerHTML = "💎 현재 번역 환경으로 각 후보를 한국어로 번역하고 있어요...";
+          await Promise.all(
+            valid.map(async (c) => {
+              if (!c.koText) {
+                c.koText = await translateWithActiveEnv(c.text, analyzerId);
+              }
+            })
+          );
+          showingTranslatedCards = true;
+          toggleKoBtn.style.display = "inline-flex";
+          syncCardBodies();
+        }
 
-반드시 아래 3단계로 작성하세요:
-1. 📊 한눈에 비교: 각 후보의 문체/분위기, 대사 찰짐, 묘사 밀도, 감정선 특징을 핵심 키워드로 비교
-2. 💬 대사 & 표현 1:1 뜯어보기: 각 후보에서 실제로 쓴 문장이나 대사를 짧게 인용하면서 "이 장면에서 A는 이렇게 담백하게 쳤고, B는 이렇게 감성적으로 풀었다" 식으로 구체적 대조!
-3. 🏆 취향별 추천: 어떤 취향의 유저가 어떤 후보를 고르면 좋을지 한 줄 추천`;
+        analysisOut.innerHTML = withTranslation
+          ? "🔬 원문 문체 + 번역본 한글 맛까지 2중 비교 리포트를 작성하고 있어요..."
+          : "🔬 원문 대사·문체·표현을 뜯어서 비교 리포트를 작성하고 있어요...";
+
+        const sys = withTranslation
+          ? `당신은 AI 롤플레이 문체 전문 비평가입니다. 여러 모델의 [영어 원문]과 실제 유저의 번역 설정으로 나온 [한국어 번역본]을 모두 비교해, 깔끔한 마크다운 표와 짧은 인용 카드 형태로 2중 비교 리포트를 작성하세요.
+
+반드시 아래 순서대로 보기 좋게 작성하세요:
+## 📊 한눈에 비교표
+| 항목 | ${valid.map((c) => labelForPrompt(c)).join(" | ")} |
+|---|${valid.map(() => "---").join("|")}|
+(행: 문체·깔 / 대사 찰짐 / 묘사 밀도 / 감정선 / 번역 후 읽기 맛)
+
+## 💬 1) 원문 표현 뜯어보기
+각 후보의 원문 핵심 문장을 > 인용구로 짧게 뽑아 표현·어휘·뉘앙스 차이를 설명하세요.
+
+## 💎 2) 번역본 기준 한글 맛 비교
+실제 번역된 한글 문장과 대사를 > 인용구로 짧게 뽑아, 한국어로 읽었을 때 어느 쪽이 더 자연스럽고 맛있는지 대조하세요.
+
+## 🏆 한 줄 추천
+취향별 추천 (1~2줄)`
+          : `당신은 AI 롤플레이 문체 전문 비평가입니다. 같은 장면/프롬프트에 대해 여러 모델이 작성한 원문 답장을 비교해, 깔끔한 마크다운 표와 짧은 인용 카드 형태로 리포트를 작성하세요.
+
+반드시 아래 순서대로 보기 좋게 작성하세요:
+## 📊 한눈에 비교표
+| 항목 | ${valid.map((c) => labelForPrompt(c)).join(" | ")} |
+|---|${valid.map(() => "---").join("|")}|
+(행: 문체·깔 / 대사 찰짐 / 묘사 밀도 / 감정선 / 속도·분량)
+
+## 💬 대사 & 표현 1:1 뜯어보기
+각 후보에서 실제로 쓴 인상적인 문장/대사를 > 인용구로 짧게 인용하면서 "A는 이렇게 담백하게 쳤고, B는 이렇게 감성적으로 풀었다" 식으로 구체적으로 대조하세요.
+
+## 🏆 취향별 추천
+어떤 취향의 유저가 어떤 후보를 고르면 좋을지 짧고 명확하게 추천하세요.`;
 
         const userPayload = valid
-          .map(
-            (c) =>
-              `=== ${labelForPrompt(c)} (응답시간: ${c.elapsed}초, 글자수: ${c.text.length}자) ===\n${c.text}`
-          )
+          .map((c) => {
+            const header = `=== ${labelForPrompt(c)} (응답시간: ${c.elapsed}초, 글자수: ${c.text.length}자) ===`;
+            if (withTranslation && c.koText) {
+              return `${header}\n[원문]\n${c.text}\n\n[번역본]\n${c.koText}`;
+            }
+            return `${header}\n${c.text}`;
+          })
           .join("\n\n");
 
         await sendToProfile(
@@ -474,10 +556,10 @@ async function openComparatorModal() {
           ],
           {
             includePreset: false,
-            maxTokens: 3200,
+            maxTokens: 3800,
             temperature: 0.35,
             onDelta: (full) => {
-              analysisOut.textContent = full;
+              renderReportHtml(analysisOut, full);
             },
           }
         );
@@ -485,8 +567,12 @@ async function openComparatorModal() {
         analysisOut.textContent = `⚠️ 분석 오류: ${err.message}`;
       } finally {
         analyzeBtn.disabled = false;
+        trAnalyzeBtn.disabled = false;
       }
-    });
+    };
+
+    analyzeBtn.addEventListener("click", () => runAnalysisReport(false));
+    trAnalyzeBtn.addEventListener("click", () => runAnalysisReport(true));
 
     runBtn.addEventListener("click", async () => {
       const chosenIds = s.selectedProfileIds.filter((id) => profiles.some((p) => p.id === id));
@@ -497,8 +583,10 @@ async function openComparatorModal() {
 
       runBtn.disabled = true;
       analysisBox.style.display = "none";
-      analysisOut.textContent = "";
+      analysisOut.innerHTML = "";
       actionBar.style.display = "none";
+      toggleKoBtn.style.display = "none";
+      showingTranslatedCards = false;
       grid.innerHTML = "";
 
       const messages = buildComparisonMessages(customInput.value);
@@ -517,8 +605,7 @@ async function openComparatorModal() {
             <span class="mcmp_badge mcmp_time_badge">생성 중...</span>
           </div>
           <div class="mcmp_result_body">⏳ 응답을 기다리고 있어요...</div>
-          <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:space-between;">
-            <button type="button" class="menu_button mcmp_mini_btn mcmp_cand_tr" disabled>🌐 번역</button>
+          <div style="display:flex; justify-content:flex-end;">
             <button type="button" class="menu_button mcmp_mini_btn mcmp_primary_btn mcmp_cand_adopt" disabled>✅ 이 답장 채택</button>
           </div>
         `;
@@ -531,12 +618,9 @@ async function openComparatorModal() {
           card,
           text: "",
           koText: "",
-          showingKo: false,
           elapsed: "0.0",
           error: null,
         };
-
-        card.querySelector(".mcmp_cand_tr").addEventListener("click", () => translateCandidate(cand));
         card.querySelector(".mcmp_cand_adopt").addEventListener("click", async () => {
           const validTexts = currentCandidates.filter((c) => c.text && !c.error).map((c) => c.text);
           const chosenPos = validTexts.indexOf(cand.text);
@@ -573,7 +657,6 @@ async function openComparatorModal() {
           const t0 = performance.now();
           const bodyEl = cand.card.querySelector(".mcmp_result_body");
           const badgeEl = cand.card.querySelector(".mcmp_time_badge");
-          const trBtn = cand.card.querySelector(".mcmp_cand_tr");
           const adoptBtn = cand.card.querySelector(".mcmp_cand_adopt");
 
           try {
@@ -589,7 +672,6 @@ async function openComparatorModal() {
             cand.elapsed = ((performance.now() - t0) / 1000).toFixed(1);
             bodyEl.textContent = out;
             badgeEl.textContent = `${cand.elapsed}초 · ${out.length.toLocaleString()}자`;
-            trBtn.disabled = false;
             adoptBtn.disabled = false;
           } catch (err) {
             cand.error = err.message;

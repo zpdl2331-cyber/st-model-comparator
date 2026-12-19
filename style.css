@@ -145,12 +145,33 @@
   font-weight: 600;
 }
 
+.mcmp_modal .menu_button {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+  width: auto !important;
+  min-width: fit-content !important;
+  padding: 6px 12px !important;
+  line-height: 1.3 !important;
+}
+
 .mcmp_controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.mcmp_action_bar {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mcmp_action_bar .menu_button {
+  flex: 1 1 auto;
+  justify-content: center;
 }
 
 .mcmp_grid {
@@ -206,11 +227,65 @@
 
 .mcmp_analysis_out {
   font-size: 13.5px;
-  line-height: 1.62;
-  white-space: pre-wrap;
+  line-height: 1.65;
   word-break: break-word;
   padding: 12px;
   border-radius: 8px;
   background: rgba(0, 0, 0, 0.22);
   border: 1px solid rgba(88, 165, 211, 0.35);
+}
+
+.mcmp_analysis_out h2,
+.mcmp_analysis_out h3 {
+  margin: 14px 0 8px 0;
+  font-size: 15px;
+  font-weight: 700;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  padding-bottom: 4px;
+}
+
+.mcmp_analysis_out h2:first-child,
+.mcmp_analysis_out h3:first-child {
+  margin-top: 0;
+}
+
+.mcmp_table_wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 8px 0 12px 0;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.mcmp_analysis_out table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  min-width: 420px;
+}
+
+.mcmp_analysis_out th,
+.mcmp_analysis_out td {
+  padding: 8px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  text-align: left;
+  vertical-align: top;
+}
+
+.mcmp_analysis_out th {
+  background: rgba(61, 122, 158, 0.26);
+  font-weight: 700;
+}
+
+.mcmp_analysis_out blockquote {
+  margin: 8px 0;
+  padding: 8px 11px;
+  border-left: 3px solid rgba(88, 165, 211, 0.75);
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 0 7px 7px 0;
+  font-size: 12.8px;
+}
+
+.mcmp_analysis_out p {
+  margin: 6px 0;
 }

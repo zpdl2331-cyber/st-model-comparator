@@ -302,7 +302,7 @@ async function translateWithActiveEnv(text, fallbackProfileId) {
       { role: "system", content: sys },
       { role: "user", content: text },
     ],
-    { includePreset: false, maxTokens: 6144, temperature: 0.2 }
+    { includePreset: false, maxTokens: 10240, temperature: 0.2 }
   );
 }
 
@@ -604,7 +604,7 @@ ${headerCols}
           ],
           {
             includePreset: false,
-            maxTokens: 6144,
+            maxTokens: 12288,
             temperature: 0.35,
             onDelta: (full) => {
               renderReportHtml(targetOut, full);
@@ -715,7 +715,7 @@ ${headerCols}
           try {
             const out = await sendToProfile(cand.profileId, messages, {
               includePreset: true,
-              maxTokens: 3200,
+              maxTokens: 8192,
               onDelta: (partial) => {
                 cand.text = partial;
                 bodyEl.textContent = partial;
